@@ -455,16 +455,27 @@ void epd_mono_test_run(void)
     epd_mono_show_full();
     NRF_LOG_INFO("MONO EPD TEST full: %u ms", epd_mono_test_ms_since(start));
 
+    nrf_delay_ms(2000);
+
     epd_mono_prepare_partial();
     epd_mono_test_pattern_b();
     start = DWT->CYCCNT;
     epd_mono_show_partial();
     NRF_LOG_INFO("MONO EPD TEST partial 1: %u ms", epd_mono_test_ms_since(start));
 
+    nrf_delay_ms(1500);
+
     epd_mono_test_pattern_c();
     start = DWT->CYCCNT;
     epd_mono_show_partial();
     NRF_LOG_INFO("MONO EPD TEST partial 2: %u ms", epd_mono_test_ms_since(start));
+
+    nrf_delay_ms(1500);
+
+    epd_mono_test_pattern_b();
+    start = DWT->CYCCNT;
+    epd_mono_show_partial();
+    NRF_LOG_INFO("MONO EPD TEST partial 3: %u ms", epd_mono_test_ms_since(start));
 
     epd_mono_sleep();
     NRF_LOG_INFO("MONO EPD TEST done");

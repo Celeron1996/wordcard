@@ -146,7 +146,77 @@ flash_softdevice.bat
 > RTT 后端已关闭（`NRF_LOG_BACKEND_RTT_ENABLED 0`）。如果以后想同时保留
 > RTT，把该宏改回 1 即可；工程里 RTT 源文件仍然保留。
 
-## 墨水屏 EPD（1.54 寸 240×240 六色）
+## 墨水屏 EPD（1.54 寸 152×152 黑白，当前使用）
+
+- 型号：ZJYE154S08W0G11（屏 ZJY152152-0154EAA）
+- 驱动 IC：SSD1680
+- 接口：4-wire SPI，模式 0，2 MHz
+- 分辨率：152×152，1 bit/pixel，帧缓存 2,888 字节
+- 刷新：全刷、快刷模式 1/2、局部刷新
+
+### 接线
+
+新屏是 1×8 接口，**引脚顺序和旧六色屏不同，不能把旧线直接插上**。
+请按模块上的丝印逐根接线；如果是裸 FPC，按下面第 1～8 脚顺序。
+
+| 新屏引脚 | 信号 | nRF52832 | P7 引脚 |
+|---|---|---|---|
+| 1 | GND | GND | 9 |
+| 2 | VCC | 3.3 V | 10 |
+| 3 | SCL | P0.26 | 4 |
+| 4 | SDA | P0.27 | 3 |
+| 5 | RES# | P0.23 | 7 |
+| 6 | DC | P0.24 | 6 |
+| 7 | CS# | P0.25 | 5 |
+| 8 | BUSY | P0.22 | 8 |
+
+P7 的 1、2 脚不用。P7 丝印是 `OLED1/LI3SD`，接 EPD 时不能同时插 OLED。
+接线前先用万用表确认 P7 的 3.3 V 和 GND，避免接反。
+
+### 上电测试
+
+`epd_mono.h` 中默认：
+
+```c
+#define EPD_MONO_ENABLE         1
+#define EPD_MONO_TEST_MODE      1
+```
+
+复位后会先启动 BLE 广播，然后自动执行一次测试：
+
+1. 全刷：白色背景 + 黑色边框 + 左上角黑方块；
+2. 进入局部刷新模式（屏幕会先清成白色）；
+3. 局部刷新：右下角黑方块；
+4. 局部刷新：16×16 黑白棋盘格；
+5. 局部刷新：再次显示右下角黑方块，然后进入深度睡眠。
+
+串口（TX P0.06，1000000 8N1）会打印每次刷新耗时。
+测试完成后图像保持，不会反复刷新。
+
+把 `EPD_MONO_TEST_MODE` 改为 0、`EPD_MONO_DEMO_ENABLE` 改为 1，
+则只在启动时全刷一次静态图案；两个都改为 0 则不访问屏幕。
+
+### 驱动接口
+
+`epd_mono.h` 提供：
+
+```c
+epd_mono_init();                 // 初始化 GPIO/SPIM1，硬复位 + 软复位
+epd_mono_clear(color);           // 填充整个帧缓存
+epd_mono_set_pixel(x, y, color); // 写单个像素
+epd_mono_fill_rect(x, y, w, h, color);
+epd_mono_show_full();            // 全刷
+epd_mono_show_fast1();           // 快刷模式 1
+epd_mono_show_fast2();           // 快刷模式 2
+epd_mono_prepare_partial();      // 进入局部刷新模式
+epd_mono_show_partial();         // 局部刷新当前帧
+epd_mono_sleep();                // 深度睡眠
+```
+
+修改 `epd_mono.c` 顶部可调整引脚、SPI 频率和 BUSY 超时；修改 `epd_mono.h`
+可调整测试/演示开关。旧六色驱动保留为 `epd_6color.c/h`，不参与当前编译。
+
+## 墨水屏 EPD（1.54 寸 240×240 六色，已停用）
 
 - 型号：OSPTEK EPD0154A10A3
 - 驱动 IC：IST7513
@@ -174,24 +244,12 @@ P7 的 1、2 脚不用。接线前先用万用表确认 P7 的 3.3 V 和 GND，�
 
 ### 启用测试图案
 
-屏幕接好后，把 `epd.h` 里的：
-
-```c
-#define EPD_DEMO_ENABLE 0
-```
-
-改为：
-
-```c
-#define EPD_DEMO_ENABLE 1
-```
-
-重新编译、下载。复位后会先启动 BLE，然后刷新屏幕，显示 6 条颜色条
-（黑/白/黄/红/蓝/绿）。六色全刷比较慢，通常需要十几秒；BUSY 超时设为 30 秒。
+旧驱动已从 Keil 工程移除。若只是查看历史参数，代码在 `epd_6color.c/h`；
+要重新编译需手动把 `epd_6color.c` 加回工程，并在 `main.c` 中调用。
 
 ### 驱动接口
 
-`epd.h` 提供：
+`epd_6color.h` 提供（已归档，不参与编译）：
 
 ```c
 epd_init();                 // 初始化 GPIO/SPIM1 并发送 IST7513 初始化序列
@@ -203,11 +261,10 @@ epd_test_pattern();         // 六色测试图案
 epd_sleep();                // 深度睡眠
 ```
 
-修改 `epd.c` 顶部可调整引脚、SPI 频率和 BUSY 超时；修改 `epd.h` 可调整
-`EPD_ENABLE` / `EPD_DEMO_ENABLE`。
+修改 `epd_6color.c` 顶部可调整引脚、SPI 频率和 BUSY 超时；修改
+`epd_6color.h` 可调整 `EPD_ENABLE` / `EPD_DEMO_ENABLE`。
 
-> 当前屏幕尚未连接到开发板，所以 `EPD_DEMO_ENABLE` 保持 0，固件不会在启动时
-> 访问墨水屏。驱动代码已经编译验证；接好线后再改为 1 进行实际上屏测试。
+> 六色屏实测全刷约 27.7 秒，局部刷新无效，因此已换成当前的黑白屏。
 
 ## J-Link 驱动问题
 
@@ -238,9 +295,9 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
   `config/sdk_config.h` 中的 `NRF_LOG_BACKEND_UART_TX_PIN`、
   `NRF_LOG_BACKEND_UART_BAUDRATE`
 - 墨水屏引脚 / SPI 频率 / BUSY 超时：
-  `epd.c` 顶部的 `EPD_*_PIN`、`EPD_SPI_FREQUENCY`、`EPD_BUSY_TIMEOUT_MS`
+  `epd_mono.c` 顶部的 `EPD_MONO_*_PIN`、`EPD_MONO_SPI_FREQUENCY`、`EPD_MONO_BUSY_TIMEOUT_MS`
 - 墨水屏测试图案开关：
-  `epd.h` 中的 `EPD_DEMO_ENABLE`
+  `epd_mono.h` 中的 `EPD_MONO_TEST_MODE` / `EPD_MONO_DEMO_ENABLE`
 - BLE 连接数、MTU、GATT 表大小、日志开关：
   `config/sdk_config.h`
 - 新增 SDK 源文件：
@@ -249,8 +306,8 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 程序大小（EPD 测试关闭）：Code ≈ 10.3 KB，RO-data ≈ 2.9 KB，RW-data 160 B，ZI-data ≈ 3.6 KB
-- EPD 测试打开时：ZI-data ≈ 32.4 KB（含 28,800 字节帧缓存），仍在应用 RAM 范围内
-- 已通过 J-Link 下载到开发板
-- 串口日志已在 COM4（1000000 8N1）实测，启动日志共 168 字节，BLE 广播正常
-- 墨水屏驱动已编译/链接验证；实际屏幕尚未接线测试
+- 当前黑白屏测试固件（测试模式打开）：Code = 13,680 B，RO-data = 3,064 B，
+  RW-data = 168 B，ZI-data = 6,592 B（含 2,888 字节帧缓存）
+- 已通过 J-Link 下载过基线固件，BLE 广播和 UART 日志（COM4，1000000 8N1）正常
+- SSD1680 黑白驱动已编译/链接通过，等待新屏接线后实测全刷和局部刷新
+- 旧六色屏实测：全刷约 27.7 秒，局部刷新无效（与全刷同时间），已停用
