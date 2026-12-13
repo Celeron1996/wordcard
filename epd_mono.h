@@ -32,6 +32,9 @@
 #define EPD_MONO_DEMO_ENABLE    0
 #define EPD_MONO_TEST_MODE      0
 
+/* The panel's source scan order is reversed relative to logical X. */
+#define EPD_MONO_MIRROR_X       1
+
 #define EPD_MONO_WIDTH          152
 #define EPD_MONO_HEIGHT         152
 #define EPD_MONO_FRAME_BYTES    (EPD_MONO_WIDTH * EPD_MONO_HEIGHT / 8)

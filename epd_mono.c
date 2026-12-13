@@ -293,6 +293,10 @@ void epd_mono_set_pixel(uint16_t x, uint16_t y, epd_mono_color_t color)
         return;
     }
 
+#if EPD_MONO_MIRROR_X
+    x = (uint16_t)(EPD_MONO_WIDTH - 1U - x);
+#endif
+
     uint32_t index = (uint32_t)y * (EPD_MONO_WIDTH / 8) + (x / 8);
     uint8_t  mask  = (uint8_t)(0x80U >> (x & 7));
 
