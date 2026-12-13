@@ -1,4 +1,4 @@
-#include "epd.h"
+﻿#include "epd_6color.h"
 
 #if EPD_ENABLE
 
