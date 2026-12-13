@@ -1,0 +1,167 @@
+# WordCard nRF52832 最小工程（MDK5）
+
+基于 nRF5 SDK 17.1.1 的 nRF52832 + S112 最小 BLE 工程，使用 Keil MDK5（uVision5）/ ARMCC 5.06 编译。
+
+## 已实现的功能
+
+- 启动 S112 SoftDevice 7.2.0
+- 配置 BLE 协议栈（1 个外设连接，MTU 247）
+- 广播设备名 `WordCard`，可被 nRF Connect 等 App 扫描连接
+- 连接/断开事件处理，断开后自动重新广播
+- RTT 日志输出
+- LED1 状态指示（PCA10040）：
+  - 广播中：LED1 亮
+  - 已连接：LED1 灭
+
+## 目录结构
+
+```
+software/
+├─ wordcard.uvprojx          Keil MDK5 工程
+├─ wordcard.uvoptx           工程选项（已配置 J-Link 调试器）
+├─ main.c                    应用入口
+├─ config/
+│  └─ sdk_config.h           SDK 配置（基于 ble_app_uart 示例配置裁剪）
+├─ RTE/
+│  └─ Device/nRF52832_xxAA/  启动文件与 system_nrf52.c（来自 nRF_DeviceFamilyPack 8.40.3）
+└─ _build/                   编译输出（wordcard.hex / .axf / .map 等）
+```
+
+## 环境要求
+
+- Keil MDK5（本工程使用 5.42，ARMCC 5.06 update 7）
+- Nordic nRF_DeviceFamilyPack 8.40.3
+- ARM CMSIS 5.6.0
+- nRF5 SDK 17.1.1，默认路径：
+  `D:\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a`
+- S112 SoftDevice 7.2.0：
+  `components\softdevice\s112\hex\s112_nrf52_7.2.0_softdevice.hex`
+
+工程内的 SDK 路径是相对路径：
+
+```
+..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a
+```
+
+如果 SDK 放在别的位置，需要在 Keil 的工程设置里更新 Include Paths、源文件路径和 SoftDevice 目标输出路径。
+
+## 编译
+
+1. 用 Keil uVision5 打开 `wordcard.uvprojx`。
+2. 选择目标 `wordcard`。
+3. `Project -> Build Target`（F7）。
+
+编译输出在 `_build\`，其中 `wordcard.hex` 可直接用于下载。
+
+## 下载与运行
+
+1. 确认 J-Link 已连接开发板（SWD）。
+2. 选择目标 `wordcard`，点击 `Flash -> Download`（F8）。
+
+> 工程里的调试器设置沿用了参考工程：J-Link，序列号 `69512010`。  
+> 如果换成其他 J-Link，打开 `Options for Target -> Debug -> Settings` 重新选择探针即可。
+
+### 烧录 SoftDevice
+
+SoftDevice 区域带保护，**不能使用普通的 `nRF52xxx` Flash 算法覆盖**。工程里的
+`flash_s112_nrf52_7.2.0_softdevice` 目标已经改为使用 Nordic 专门提供的
+`nRF52xxx SoftDevice Erase` 算法（`nrf52xxx_sde.flm`）。
+
+1. 修改后需要先完全退出 Keil，再重新打开工程。
+2. 选择目标 `flash_s112_nrf52_7.2.0_softdevice`。
+3. 直接点击 `Flash -> Download`（不要 Build 这个目标）。
+4. SoftDevice 烧录完成后，再切回 `wordcard` 目标下载应用。
+
+如果 Keil 的 `Options for Target -> Utilities -> Settings` 里仍然显示普通的
+`nRF52xxx` 算法，请手动改成：
+
+- Programming Algorithm：`nRF52xxx SoftDevice Erase`，范围 `0x00000000 - 0x001FFFFF`
+- 保留：`nRF52xxx UICR`，范围 `0x10001000 - 0x10000FFF`
+- RAM for Algorithm：Start `0x20000000`，Size `0x2000`
+- 勾选 `Erase Full Chip`、`Program`、`Verify`
+
+#### 备用方法：J-Link 命令行强制全片擦除
+
+如果 Keil 的 SoftDevice 目标仍然失败，直接双击工程根目录的：
+
+```
+flash_softdevice.bat
+```
+
+它会调用 J-Link Commander：
+
+1. 对芯片执行真正的全片擦除（清掉 SoftDevice/MBR 保护）
+2. 烧录 `s112_nrf52_7.2.0_softdevice.hex`
+3. 复位运行
+
+这个脚本会擦除整个芯片，所以执行完要再下载一次 `wordcard` 应用。
+
+> 原因：`nrf52xxx.flm` 检测到芯片里已有 SoftDevice 时会拒绝擦写
+> `0x00000000 - 0x00018FFF` 区域；应用目标从 `0x00019000` 开始，所以应用
+> 下载正常。SoftDevice 目标必须换用 `nrf52xxx_sde.flm`，或者先做一次
+> ERASEALL。
+
+### 内存布局
+
+工程已按 S112 7.2.0 的要求设置：
+
+- 应用 Flash 起始地址：`0x00019000`
+- 应用 RAM 起始地址：`0x200022C8`
+- Flash 可用：`0x00019000 + 0x00067000`
+- RAM 可用：`0x200022C8 + 0x0000DD38`
+
+## RTT 日志
+
+打开 J-Link RTT Viewer：
+
+- Device：`nRF52832_xxAA`
+- Interface：SWD
+- RTT Channel：0（Terminal）
+
+正常启动后可以看到类似日志：
+
+```
+<info> app: WordCard minimal example started.
+
+<info> app: BLE stack enabled, application RAM starts at 0x200022C8.
+
+<info> app: Advertising started as "WordCard".
+```
+
+用手机 nRF Connect 扫描，可以看到名为 `WordCard` 的设备。
+
+## J-Link 驱动问题
+
+如果 Keil 报错：
+
+```
+Error: Cannot load driver
+'...\Keil_v5\ARM\Segger\JL2CM3.dll'
+```
+
+通常不是工程配置问题，而是 `JL2CM3.dll` 的依赖 `JLinkARM.dll` 不在
+Windows 的 DLL 搜索路径中。当前机器已把下面目录加入用户 `PATH`：
+
+```
+C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
+```
+
+修改环境变量后需要**完全退出并重新打开 Keil**；必要时重启电脑。
+
+也可以重新安装 J-Link 软件，并使用 J-Link 安装包里的
+`JLinkDLLUpdater` 更新 Keil 的 J-Link 驱动。
+
+## 常用修改位置
+
+- 设备名 / 广播间隔 / LED：
+  `main.c` 顶部的 `DEVICE_NAME`、`ADV_INTERVAL_MS`、`LED_STATUS`
+- BLE 连接数、MTU、GATT 表大小、日志开关：
+  `config/sdk_config.h`
+- 新增 SDK 源文件：
+  在 Keil 中右键 Group -> `Add Existing Files`，并确认对应头文件目录已加入 Include Paths。
+
+## 当前验证结果
+
+- 编译：0 Error(s), 0 Warning(s)
+- 程序大小：Code ≈ 7.7 KB，RO-data ≈ 2.9 KB，RW-data 120 B，ZI-data ≈ 4.2 KB
+- 已通过 J-Link 下载到开发板，RTT 日志确认 BLE 协议栈启动并成功开始广播

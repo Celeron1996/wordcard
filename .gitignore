@@ -1,0 +1,12 @@
+# Keil / build output
+_build/
+
+# J-Link / Keil generated user files
+JLinkLog.txt
+JLinkSettings.ini
+EventRecorderStub.scvd
+*.uvguix.*
+
+# OS / editor
+Thumbs.db
+desktop.ini
