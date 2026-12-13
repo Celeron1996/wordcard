@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "nrf.h"
 #include "nrf_gpio.h"
 #include "nrf_delay.h"
 #include "nrfx_spim.h"
@@ -272,5 +273,159 @@ void epd_sleep(void)
 
     NRF_LOG_INFO("EPD deep sleep.");
 }
+
+#if EPD_TEST_MODE
+
+static void epd_test_dwt_init(void)
+{
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL      |= DWT_CTRL_CYCCNTENA_Msk;
+    DWT->CYCCNT     = 0;
+}
+
+
+static uint32_t epd_test_ms_since(uint32_t start)
+{
+    uint32_t cycles_per_ms = SystemCoreClock / 1000U;
+
+    return (DWT->CYCCNT - start) / cycles_per_ms;
+}
+
+
+static uint32_t epd_test_read_busy(void)
+{
+    return nrf_gpio_pin_read(EPD_BUSY_PIN) ? 1U : 0U;
+}
+
+
+/* Wait for one complete BUSY pulse, starting from an idle level.
+ * Works for either BUSY polarity. */
+static uint32_t epd_test_wait_cycle(uint32_t idle_level, uint32_t timeout_ms, bool * p_edge)
+{
+    uint32_t start     = DWT->CYCCNT;
+    bool     saw_busy  = false;
+
+    *p_edge = false;
+
+    for (;;)
+    {
+        uint32_t elapsed = epd_test_ms_since(start);
+
+        if (elapsed >= timeout_ms)
+        {
+            *p_edge = saw_busy;
+            return elapsed;
+        }
+
+        uint32_t level = epd_test_read_busy();
+
+        if (!saw_busy)
+        {
+            if (level != idle_level)
+            {
+                saw_busy = true;
+                *p_edge  = true;
+            }
+        }
+        else if (level == idle_level)
+        {
+            return elapsed;
+        }
+
+        nrf_delay_ms(1);
+    }
+}
+
+
+static void epd_test_full_refresh(void)
+{
+    bool     edge;
+    uint32_t idle;
+    uint32_t ms;
+    uint32_t total_start = DWT->CYCCNT;
+
+    NRF_LOG_INFO("EPD TEST full start, busy=%u", epd_test_read_busy());
+
+    epd_write_cmd(0x10);
+    epd_write_data(m_fb, sizeof(m_fb));
+
+    idle = epd_test_read_busy();
+    epd_write_cmd(0x04);
+    ms = epd_test_wait_cycle(idle, 10000U, &edge);
+    NRF_LOG_INFO("EPD TEST PON: %u ms, idle=%u, edge=%u", ms, idle, edge);
+    nrf_delay_ms(10);
+
+    idle = epd_test_read_busy();
+    epd_write_cmd(0x12);
+    epd_write_data_byte(0x00);
+    ms = epd_test_wait_cycle(idle, 40000U, &edge);
+    NRF_LOG_INFO("EPD TEST DRF: %u ms, idle=%u, edge=%u", ms, idle, edge);
+    nrf_delay_ms(10);
+
+    idle = epd_test_read_busy();
+    epd_write_cmd(0x02);
+    epd_write_data_byte(0x00);
+    ms = epd_test_wait_cycle(idle, 10000U, &edge);
+    NRF_LOG_INFO("EPD TEST POF: %u ms, idle=%u, edge=%u", ms, idle, edge);
+    nrf_delay_ms(20);
+
+    NRF_LOG_INFO("EPD TEST full total: %u ms", epd_test_ms_since(total_start));
+}
+
+
+static void epd_test_partial_refresh_only(void)
+{
+    /* Candidate partial sequence for IST7513. The controller datasheet is not
+     * available; 0x91/0x90/0x92 are the common EPD partial commands.
+     * This test does not send new data: it only checks whether the controller
+     * enters a short busy cycle for a window refresh, or falls back to a full
+     * refresh / ignores the commands. */
+    uint8_t window[8] =
+    {
+        0x00, 0x50, /* x start 80  */
+        0x00, 0xA0, /* x end   160 */
+        0x00, 0x50, /* y start 80  */
+        0x00, 0xA0, /* y end   160 */
+    };
+
+    bool     edge;
+    uint32_t idle;
+    uint32_t total_start = DWT->CYCCNT;
+
+    idle = epd_test_read_busy();
+    NRF_LOG_INFO("EPD TEST partial refresh-only start, busy=%u", idle);
+
+    epd_write_cmd(0x91); /* partial in */
+    epd_write_cmd(0x90); /* partial window */
+    epd_write_data(window, sizeof(window));
+    epd_write_cmd(0x12); /* DRF */
+    epd_write_data_byte(0x00);
+
+    uint32_t ms = epd_test_wait_cycle(idle, 40000U, &edge);
+    NRF_LOG_INFO("EPD TEST partial refresh-only: %u ms, edge=%u", ms, edge);
+
+    epd_write_cmd(0x92); /* partial out */
+
+    NRF_LOG_INFO("EPD TEST partial total: %u ms", epd_test_ms_since(total_start));
+}
+
+
+void epd_test_run(void)
+{
+    epd_test_dwt_init();
+
+    NRF_LOG_INFO("EPD TEST start");
+
+    epd_init();
+    epd_test_pattern();
+    epd_fill_rect(100, 100, 40, 40, EPD_COLOR_RED);
+
+    epd_test_full_refresh();
+    epd_test_partial_refresh_only();
+
+    NRF_LOG_INFO("EPD TEST done");
+}
+
+#endif /* EPD_TEST_MODE */
 
 #endif /* EPD_ENABLE */

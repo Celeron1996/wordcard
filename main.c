@@ -174,7 +174,9 @@ int main(void)
     advertising_init();
     advertising_start();
 
-#if EPD_ENABLE && EPD_DEMO_ENABLE
+#if EPD_ENABLE && EPD_TEST_MODE
+    epd_test_run();
+#elif EPD_ENABLE && EPD_DEMO_ENABLE
     epd_init();
     epd_test_pattern();
     epd_display();

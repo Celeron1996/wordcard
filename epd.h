@@ -1,4 +1,4 @@
-#ifndef EPD_H
+﻿#ifndef EPD_H
 #define EPD_H
 
 #include <stdint.h>
@@ -24,7 +24,8 @@
  */
 
 #define EPD_ENABLE          1
-#define EPD_DEMO_ENABLE     1
+#define EPD_DEMO_ENABLE     0
+#define EPD_TEST_MODE       0
 
 #define EPD_WIDTH           240
 #define EPD_HEIGHT          240
@@ -48,6 +49,10 @@ void epd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, epd_color_t c
 void epd_display(void);
 void epd_test_pattern(void);
 void epd_sleep(void);
+
+#if EPD_TEST_MODE
+void epd_test_run(void);
+#endif
 #endif
 
 #endif /* EPD_H */
