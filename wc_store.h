@@ -1,0 +1,27 @@
+#ifndef WC_STORE_H
+#define WC_STORE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define WC_STORE_MAX_WORDS 32
+
+/** Mount the LittleFS filesystem (formatting it on first use). */
+bool wc_store_init(void);
+
+bool wc_store_ready(void);
+
+/** Load familiar flags and the last word/mode. Returns false if no valid record. */
+bool wc_store_load(bool * familiar,
+                   uint16_t max_words,
+                   uint16_t * count,
+                   uint16_t * index,
+                   uint8_t * mode);
+
+/** Persist familiar flags and the current position atomically. */
+bool wc_store_save(const bool * familiar,
+                   uint16_t count,
+                   uint16_t index,
+                   uint8_t mode);
+
+#endif /* WC_STORE_H */

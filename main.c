@@ -36,6 +36,8 @@
 
 #include "wc_app.h"
 #include "wc_button.h"
+#include "wc_flash.h"
+#include "wc_store.h"
 #include "wc_ui.h"
 
 #define APP_BLE_CONN_CFG_TAG    1                                       /**< SoftDevice BLE configuration tag. */
@@ -179,6 +181,10 @@ int main(void)
     advertising_start();
 
     APP_ERROR_CHECK(app_timer_init());
+
+    wc_flash_init();
+    NRF_LOG_FLUSH();
+    wc_store_init();
 
     wc_app_init();
     wc_ui_init();

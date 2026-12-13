@@ -317,6 +317,19 @@ epd_sleep();                // 深度睡眠
 
 > 六色屏实测全刷约 27.7 秒，局部刷新无效，因此已换成当前的黑白屏。
 
+## 外部 Flash 与 LittleFS
+
+- 芯片：Winbond W25Q16，2 MB（JEDEC `0xEF4015`）
+- 接线：SCK `P0.03`，MOSI `P0.02`，MISO `P0.28`，CS `P0.29`（F_CS）
+- SD 卡与 Flash 共用 SPI 总线，`P0.12`（SD_CS）保持高电平
+- LittleFS 2.11 已放入 `third_party/littlefs/`，使用 SPIM0、8 MHz
+- 进度文件：`progress.bin`，保存熟悉标记、当前词序号和模式
+- 标记熟悉、切换模式、重置进度时写入；写临时文件后重命名，掉电时优先读取旧文件
+- 第一次启动会自动格式化 2 MB 分区，之后直接挂载
+- 为 LittleFS 把堆调到 8 KB、栈调到 4 KB
+- LittleFS 的 `LFS_DEBUG/WARN/ERROR/ASSERT` 已在工程里关闭；ARMCC 默认会把这些
+  输出走到 semihosting `printf`，没有调试器时会直接 HardFault
+
 ## J-Link 驱动问题
 
 如果 Keil 报错：
@@ -357,10 +370,12 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 当前词卡 UI 固件：Code = 19,216 B，RO-data = 28,956 B，RW-data = 252 B，
-  ZI-data = 6,780 B
+- 当前词卡 UI + LittleFS 固件：Code = 36,448 B，RO-data = 29,680 B，
+  RW-data = 284 B，ZI-data = 17,876 B
 - 黑白屏驱动实测：全刷 1935 ms，局部刷新 446 ms；左右镜像已通过
   `EPD_MONO_MIRROR_X` 修正
 - 词卡 UI 已在实屏验证：模式/进度、英文、音标、中文释义和底部提示显示正常
 - 短按、双击、长按、BUTTON2 模式切换和重置均已在实屏验证；刷词模式会正确跳过已熟悉词
+- W25Q16 2 MB 识别正常，LittleFS 首次格式化及后续挂载正常
+- 掉电恢复已验证：标记 2 个词后复位，恢复为 `familiar 2/8, word 3, mode STUDY`
 - 旧六色屏实测：全刷约 27.7 秒，局部刷新无效（与全刷同时间），已停用

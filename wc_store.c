@@ -1,0 +1,308 @@
+#include "wc_store.h"
+
+#include <string.h>
+
+#include "lfs.h"
+#include "nrf_log.h"
+#include "nrf_log_ctrl.h"
+
+#include "wc_flash.h"
+
+#define WC_STORE_BLOCK_SIZE     4096U
+#define WC_STORE_CACHE_SIZE     256U
+#define WC_STORE_LOOKAHEAD      32U
+#define WC_STORE_BLOCK_CYCLES   500
+
+#define WC_STORE_MAGIC_0        'W'
+#define WC_STORE_MAGIC_1        'C'
+#define WC_STORE_MAGIC_2        'P'
+#define WC_STORE_MAGIC_3        '1'
+#define WC_STORE_VERSION        1U
+
+#define WC_STORE_RECORD_SIZE    (4U + 2U + 2U + 2U + 1U + 1U + WC_STORE_MAX_WORDS)
+#define WC_STORE_FILE           "progress.bin"
+#define WC_STORE_TMP_FILE       "progress.tmp"
+
+static lfs_t m_lfs;
+static bool m_ready;
+
+static uint8_t m_read_buffer[WC_STORE_CACHE_SIZE];
+static uint8_t m_prog_buffer[WC_STORE_CACHE_SIZE];
+static uint8_t m_lookahead_buffer[WC_STORE_LOOKAHEAD];
+
+
+static int flash_read(const struct lfs_config * c, lfs_block_t block,
+                      lfs_off_t off, void * buffer, lfs_size_t size)
+{
+    (void)c;
+    uint32_t address = (uint32_t)block * WC_STORE_BLOCK_SIZE + (uint32_t)off;
+
+    return wc_flash_read(address, buffer, size) ? 0 : LFS_ERR_IO;
+}
+
+
+static int flash_prog(const struct lfs_config * c, lfs_block_t block,
+                      lfs_off_t off, const void * buffer, lfs_size_t size)
+{
+    (void)c;
+    uint32_t address = (uint32_t)block * WC_STORE_BLOCK_SIZE + (uint32_t)off;
+
+    return wc_flash_write(address, buffer, size) ? 0 : LFS_ERR_IO;
+}
+
+
+static int flash_erase(const struct lfs_config * c, lfs_block_t block)
+{
+    (void)c;
+    uint32_t address = (uint32_t)block * WC_STORE_BLOCK_SIZE;
+
+    return wc_flash_erase_sector(address) ? 0 : LFS_ERR_IO;
+}
+
+
+static int flash_sync(const struct lfs_config * c)
+{
+    (void)c;
+    return wc_flash_wait_ready(1000) ? 0 : LFS_ERR_IO;
+}
+
+
+static const struct lfs_config m_cfg =
+{
+    .read  = flash_read,
+    .prog  = flash_prog,
+    .erase = flash_erase,
+    .sync  = flash_sync,
+
+    .read_size      = 16,
+    .prog_size      = 16,
+    .block_size     = WC_STORE_BLOCK_SIZE,
+    .block_count    = 0, /* filled in wc_store_init */
+    .cache_size     = WC_STORE_CACHE_SIZE,
+    .lookahead_size = WC_STORE_LOOKAHEAD,
+    .block_cycles   = WC_STORE_BLOCK_CYCLES,
+
+    .read_buffer      = m_read_buffer,
+    .prog_buffer      = m_prog_buffer,
+    .lookahead_buffer = m_lookahead_buffer,
+
+    .name_max = 32,
+};
+
+
+static void put_u16(uint8_t * p, uint16_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+}
+
+
+static uint16_t get_u16(const uint8_t * p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+
+static void make_record(uint8_t * record, const bool * familiar,
+                        uint16_t count, uint16_t index, uint8_t mode)
+{
+    memset(record, 0, WC_STORE_RECORD_SIZE);
+
+    record[0] = WC_STORE_MAGIC_0;
+    record[1] = WC_STORE_MAGIC_1;
+    record[2] = WC_STORE_MAGIC_2;
+    record[3] = WC_STORE_MAGIC_3;
+    put_u16(&record[4], WC_STORE_VERSION);
+    put_u16(&record[6], count);
+    put_u16(&record[8], index);
+    record[10] = mode;
+    record[11] = 0;
+
+    for (uint16_t i = 0; (i < count) && (i < WC_STORE_MAX_WORDS); i++)
+    {
+        record[12U + i] = familiar[i] ? 1U : 0U;
+    }
+}
+
+
+static bool parse_record(const uint8_t * record, bool * familiar,
+                         uint16_t max_words, uint16_t * count,
+                         uint16_t * index, uint8_t * mode)
+{
+    if ((record[0] != WC_STORE_MAGIC_0) ||
+        (record[1] != WC_STORE_MAGIC_1) ||
+        (record[2] != WC_STORE_MAGIC_2) ||
+        (record[3] != WC_STORE_MAGIC_3))
+    {
+        return false;
+    }
+
+    if (get_u16(&record[4]) != WC_STORE_VERSION)
+    {
+        return false;
+    }
+
+    uint16_t stored_count = get_u16(&record[6]);
+    uint16_t stored_index = get_u16(&record[8]);
+    uint8_t  stored_mode = record[10];
+
+    if ((stored_count == 0U) || (stored_count > max_words) ||
+        (stored_count > WC_STORE_MAX_WORDS) || (stored_index >= stored_count) ||
+        (stored_mode > 1U))
+    {
+        return false;
+    }
+
+    memset(familiar, 0, max_words * sizeof(familiar[0]));
+    for (uint16_t i = 0; i < stored_count; i++)
+    {
+        familiar[i] = (record[12U + i] != 0U);
+    }
+
+    *count = stored_count;
+    *index = stored_index;
+    *mode = stored_mode;
+    return true;
+}
+
+
+static bool read_record_file(const char * name, uint8_t * record)
+{
+    lfs_file_t file;
+    int err = lfs_file_open(&m_lfs, &file, name, LFS_O_RDONLY);
+
+    if (err != LFS_ERR_OK)
+    {
+        return false;
+    }
+
+    lfs_ssize_t got = lfs_file_read(&m_lfs, &file, record, WC_STORE_RECORD_SIZE);
+    err = lfs_file_close(&m_lfs, &file);
+
+    return (err == LFS_ERR_OK) && (got == (lfs_ssize_t)WC_STORE_RECORD_SIZE);
+}
+
+
+bool wc_store_init(void)
+{
+    m_ready = false;
+
+    if (!wc_flash_is_present())
+    {
+        NRF_LOG_WARNING("STORE: external flash not found.");
+        return false;
+    }
+
+    /* lfs_config is const, so keep the detected block count in a local copy. */
+    static struct lfs_config cfg;
+    cfg = m_cfg;
+    cfg.block_count = wc_flash_block_count();
+
+    int err = lfs_mount(&m_lfs, &cfg);
+
+    if ((err == LFS_ERR_CORRUPT) || (err == LFS_ERR_INVAL))
+    {
+        NRF_LOG_WARNING("STORE: mount failed (%d), formatting %u KB...",
+                        err, (unsigned)(wc_flash_size_bytes() / 1024U));
+        NRF_LOG_FLUSH();
+        err = lfs_format(&m_lfs, &cfg);
+        if (err == LFS_ERR_OK)
+        {
+            err = lfs_mount(&m_lfs, &cfg);
+        }
+    }
+
+    if (err != LFS_ERR_OK)
+    {
+        NRF_LOG_ERROR("STORE: mount error %d.", err);
+        return false;
+    }
+
+    m_ready = true;
+    NRF_LOG_INFO("STORE: LittleFS mounted, %u blocks.",
+                 (unsigned)cfg.block_count);
+    return true;
+}
+
+
+bool wc_store_ready(void)
+{
+    return m_ready;
+}
+
+
+bool wc_store_load(bool * familiar,
+                   uint16_t max_words,
+                   uint16_t * count,
+                   uint16_t * index,
+                   uint8_t * mode)
+{
+    if (!m_ready || (familiar == NULL) || (count == NULL) ||
+        (index == NULL) || (mode == NULL))
+    {
+        return false;
+    }
+
+    uint8_t record[WC_STORE_RECORD_SIZE];
+
+    if (!read_record_file(WC_STORE_FILE, record) &&
+        !read_record_file(WC_STORE_TMP_FILE, record))
+    {
+        return false;
+    }
+
+    return parse_record(record, familiar, max_words, count, index, mode);
+}
+
+
+bool wc_store_save(const bool * familiar,
+                   uint16_t count,
+                   uint16_t index,
+                   uint8_t mode)
+{
+    if (!m_ready || (familiar == NULL) ||
+        (count == 0U) || (count > WC_STORE_MAX_WORDS) || (index >= count))
+    {
+        return false;
+    }
+
+    uint8_t record[WC_STORE_RECORD_SIZE];
+    make_record(record, familiar, count, index, mode);
+
+    lfs_file_t file;
+    int err = lfs_file_open(&m_lfs, &file, WC_STORE_TMP_FILE,
+                            LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC);
+
+    if (err != LFS_ERR_OK)
+    {
+        NRF_LOG_ERROR("STORE: open save failed %d.", err);
+        return false;
+    }
+
+    lfs_ssize_t written = lfs_file_write(&m_lfs, &file, record, sizeof(record));
+    err = lfs_file_close(&m_lfs, &file);
+
+    if ((err != LFS_ERR_OK) || (written != (lfs_ssize_t)sizeof(record)))
+    {
+        NRF_LOG_ERROR("STORE: write failed %d (%d).", err, (int)written);
+        return false;
+    }
+
+    err = lfs_rename(&m_lfs, WC_STORE_TMP_FILE, WC_STORE_FILE);
+    if (err != LFS_ERR_OK)
+    {
+        /* Some littlefs versions do not replace an existing destination. */
+        (void)lfs_remove(&m_lfs, WC_STORE_FILE);
+        err = lfs_rename(&m_lfs, WC_STORE_TMP_FILE, WC_STORE_FILE);
+    }
+
+    if (err != LFS_ERR_OK)
+    {
+        NRF_LOG_ERROR("STORE: rename failed %d.", err);
+        return false;
+    }
+
+    NRF_LOG_INFO("STORE: saved progress (%u/%u, mode %u).",
+                 (unsigned)(index + 1U), (unsigned)count, (unsigned)mode);
+    return true;
+}
