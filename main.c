@@ -32,7 +32,7 @@
 #include "nrf_log_ctrl.h"
 #include "nrf_log_default_backends.h"
 
-#include "epd.h"
+#include "epd_mono.h"
 
 #define APP_BLE_CONN_CFG_TAG    1                                       /**< SoftDevice BLE configuration tag. */
 #define APP_BLE_OBSERVER_PRIO   3                                       /**< BLE event observer priority. */
@@ -174,10 +174,15 @@ int main(void)
     advertising_init();
     advertising_start();
 
-#if EPD_ENABLE && EPD_DEMO_ENABLE
-    epd_init();
-    epd_test_pattern();
-    epd_display();
+#if EPD_MONO_ENABLE && EPD_MONO_TEST_MODE
+    epd_mono_test_run();
+#elif EPD_MONO_ENABLE && EPD_MONO_DEMO_ENABLE
+    epd_mono_init();
+    epd_mono_clear(EPD_MONO_WHITE);
+    epd_mono_fill_rect(0, 0, EPD_MONO_WIDTH, 2, EPD_MONO_BLACK);
+    epd_mono_fill_rect(0, EPD_MONO_HEIGHT - 2, EPD_MONO_WIDTH, 2, EPD_MONO_BLACK);
+    epd_mono_fill_rect(20, 20, 40, 40, EPD_MONO_BLACK);
+    epd_mono_show_full();
 #endif
 
     for (;;)
