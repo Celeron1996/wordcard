@@ -24,7 +24,7 @@
  */
 
 #define EPD_ENABLE          1
-#define EPD_DEMO_ENABLE     0
+#define EPD_DEMO_ENABLE     1
 
 #define EPD_WIDTH           240
 #define EPD_HEIGHT          240
