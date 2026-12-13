@@ -29,8 +29,8 @@
  */
 
 #define EPD_MONO_ENABLE         1
-#define EPD_MONO_DEMO_ENABLE    1
-#define EPD_MONO_TEST_MODE      1
+#define EPD_MONO_DEMO_ENABLE    0
+#define EPD_MONO_TEST_MODE      0
 
 #define EPD_MONO_WIDTH          152
 #define EPD_MONO_HEIGHT         152

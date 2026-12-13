@@ -175,14 +175,16 @@ P7 的 1、2 脚不用。P7 丝印是 `OLED1/LI3SD`，接 EPD 时不能同时插
 
 ### 上电测试
 
-`epd_mono.h` 中默认：
+`epd_mono.h` 中默认关闭启动测试：
 
 ```c
 #define EPD_MONO_ENABLE         1
-#define EPD_MONO_TEST_MODE      1
+#define EPD_MONO_DEMO_ENABLE    0
+#define EPD_MONO_TEST_MODE      0
 ```
 
-复位后会先启动 BLE 广播，然后自动执行一次测试：
+需要复测时，把 `EPD_MONO_TEST_MODE` 改为 1（保持 `EPD_MONO_DEMO_ENABLE` 为 0），
+重新编译下载。复位后会先启动 BLE 广播，然后自动执行一次测试：
 
 1. 全刷：白色背景 + 黑色边框 + 左上角黑方块；
 2. 进入局部刷新模式（屏幕会先清成白色）；
@@ -190,10 +192,17 @@ P7 的 1、2 脚不用。P7 丝印是 `OLED1/LI3SD`，接 EPD 时不能同时插
 4. 局部刷新：16×16 黑白棋盘格；
 5. 局部刷新：再次显示右下角黑方块，然后进入深度睡眠。
 
-串口（TX P0.06，1000000 8N1）会打印每次刷新耗时。
-测试完成后图像保持，不会反复刷新。
+串口（TX P0.06，1000000 8N1）会打印每次刷新耗时。实测结果：
 
-把 `EPD_MONO_TEST_MODE` 改为 0、`EPD_MONO_DEMO_ENABLE` 改为 1，
+| 项目 | 实测耗时 |
+|---|---|
+| 全刷 | 1935 ms |
+| 局部刷新 1/2/3 | 446 / 446 / 446 ms |
+
+测试完成后图像保持，不会反复刷新。局部刷新目前每次都发送完整的
+152×152 帧，耗时主要来自面板波形；后续做局部窗口时还能继续优化。
+
+把 `EPD_MONO_DEMO_ENABLE` 改为 1、`EPD_MONO_TEST_MODE` 改为 0，
 则只在启动时全刷一次静态图案；两个都改为 0 则不访问屏幕。
 
 ### 驱动接口
@@ -209,7 +218,7 @@ epd_mono_show_full();            // 全刷
 epd_mono_show_fast1();           // 快刷模式 1
 epd_mono_show_fast2();           // 快刷模式 2
 epd_mono_prepare_partial();      // 进入局部刷新模式
-epd_mono_show_partial();         // 局部刷新当前帧
+epd_mono_show_partial();         // 整屏局部刷新当前帧
 epd_mono_sleep();                // 深度睡眠
 ```
 
@@ -306,8 +315,10 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 当前黑白屏测试固件（测试模式打开）：Code = 13,680 B，RO-data = 3,064 B，
-  RW-data = 168 B，ZI-data = 6,592 B（含 2,888 字节帧缓存）
+- 当前固件（黑白屏驱动已编译、启动测试关闭）：Code = 10,536 B，RO-data = 3,020 B，
+  RW-data = 160 B，ZI-data = 3,640 B
+- 黑白屏测试模式打开时：Code = 13,680 B，RO-data = 3,064 B，ZI-data = 6,592 B
+  （含 2,888 字节帧缓存）
 - 已通过 J-Link 下载过基线固件，BLE 广播和 UART 日志（COM4，1000000 8N1）正常
-- SSD1680 黑白驱动已编译/链接通过，等待新屏接线后实测全刷和局部刷新
+- SSD1680 黑白驱动已在实屏验证：全刷 1935 ms，局部刷新 446 ms，显示顺序正常
 - 旧六色屏实测：全刷约 27.7 秒，局部刷新无效（与全刷同时间），已停用
