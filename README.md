@@ -8,7 +8,7 @@
 - 配置 BLE 协议栈（1 个外设连接，MTU 247）
 - 广播设备名 `WordCard`，可被 nRF Connect 等 App 扫描连接
 - 连接/断开事件处理，断开后自动重新广播
-- RTT 日志输出
+- UART 日志输出（115200 8N1，TX = P0.06）
 - LED1 状态指示（PCA10040）：
   - 广播中：LED1 亮
   - 已连接：LED1 灭
@@ -20,6 +20,7 @@ software/
 ├─ wordcard.uvprojx          Keil MDK5 工程
 ├─ wordcard.uvoptx           工程选项（已配置 J-Link 调试器）
 ├─ main.c                    应用入口
+├─ flash_softdevice.bat      SoftDevice 强制全片擦除+烧录脚本
 ├─ config/
 │  └─ sdk_config.h           SDK 配置（基于 ble_app_uart 示例配置裁剪）
 ├─ RTE/
@@ -110,15 +111,25 @@ flash_softdevice.bat
 - Flash 可用：`0x00019000 + 0x00067000`
 - RAM 可用：`0x200022C8 + 0x0000DD38`
 
-## RTT 日志
+## UART 日志（串口）
 
-打开 J-Link RTT Viewer：
+日志已从 RTT 改为 UART 输出，配置在 `config/sdk_config.h`：
 
-- Device：`nRF52832_xxAA`
-- Interface：SWD
-- RTT Channel：0（Terminal）
+| 项目 | 值 |
+|---|---|
+| 芯片 TX | `P0.06` |
+| 芯片 RX | `P0.08`（当前日志后端不使用 RX，预留给后续 UART 接收） |
+| 波特率 | `115200` |
+| 数据格式 | 8 数据位、无校验、1 停止位（8N1） |
+| 流控 | 无 |
 
-正常启动后可以看到类似日志：
+接线时注意：
+
+- USB-UART 的 **RX** 接芯片 **P0.06（TX）**
+- USB-UART 的 **TX** 接芯片 **P0.08（RX）**（当前只打印日志时可不接）
+- GND 必须共地
+
+用串口工具打开对应的 COM 口（本机实测为 `COM4`，115200 8N1），复位开发板后可以看到：
 
 ```
 <info> app: WordCard minimal example started.
@@ -129,6 +140,9 @@ flash_softdevice.bat
 ```
 
 用手机 nRF Connect 扫描，可以看到名为 `WordCard` 的设备。
+
+> RTT 后端已关闭（`NRF_LOG_BACKEND_RTT_ENABLED 0`）。如果以后想同时保留
+> RTT，把该宏改回 1 即可；工程里 RTT 源文件仍然保留。
 
 ## J-Link 驱动问题
 
@@ -155,6 +169,9 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 
 - 设备名 / 广播间隔 / LED：
   `main.c` 顶部的 `DEVICE_NAME`、`ADV_INTERVAL_MS`、`LED_STATUS`
+- 串口日志 TX 引脚 / 波特率：
+  `config/sdk_config.h` 中的 `NRF_LOG_BACKEND_UART_TX_PIN`、
+  `NRF_LOG_BACKEND_UART_BAUDRATE`
 - BLE 连接数、MTU、GATT 表大小、日志开关：
   `config/sdk_config.h`
 - 新增 SDK 源文件：
@@ -163,5 +180,6 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 程序大小：Code ≈ 7.7 KB，RO-data ≈ 2.9 KB，RW-data 120 B，ZI-data ≈ 4.2 KB
-- 已通过 J-Link 下载到开发板，RTT 日志确认 BLE 协议栈启动并成功开始广播
+- 程序大小：Code ≈ 10.2 KB，RO-data ≈ 2.9 KB，RW-data 160 B，ZI-data ≈ 3.5 KB
+- 已通过 J-Link 下载到开发板
+- 串口日志已在 COM4（115200 8N1）实测，启动日志共 168 字节，BLE 广播正常

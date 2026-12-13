@@ -75,7 +75,7 @@
       <OPTFL>
         <tvExp>1</tvExp>
         <tvExpOptDlg>0</tvExpOptDlg>
-        <IsCurrentTarget>0</IsCurrentTarget>
+        <IsCurrentTarget>1</IsCurrentTarget>
       </OPTFL>
       <CpuCode>5</CpuCode>
       <DebugOpt>
@@ -235,7 +235,7 @@
       <OPTFL>
         <tvExp>0</tvExp>
         <tvExpOptDlg>0</tvExpOptDlg>
-        <IsCurrentTarget>1</IsCurrentTarget>
+        <IsCurrentTarget>0</IsCurrentTarget>
       </OPTFL>
       <CpuCode>5</CpuCode>
       <DebugOpt>
@@ -391,7 +391,7 @@
       <RteFlg>0</RteFlg>
       <bShared>0</bShared>
     </File>
-  </Group>
+  <File><GroupNumber>2</GroupNumber><FileNumber>29</FileNumber><FileType>1</FileType><tvExp>0</tvExp><tvExpOptDlg>0</tvExpOptDlg><bDave2>0</bDave2><PathWithFileName>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\integration\nrfx\legacy\nrf_drv_uart.c</PathWithFileName><FilenameWithoutPath>nrf_drv_uart.c</FilenameWithoutPath><RteFlg>0</RteFlg><bShared>0</bShared></File><File><GroupNumber>2</GroupNumber><FileNumber>30</FileNumber><FileType>1</FileType><tvExp>0</tvExp><tvExpOptDlg>0</tvExpOptDlg><bDave2>0</bDave2><PathWithFileName>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\nrfx_uart.c</PathWithFileName><FilenameWithoutPath>nrfx_uart.c</FilenameWithoutPath><RteFlg>0</RteFlg><bShared>0</bShared></File><File><GroupNumber>2</GroupNumber><FileNumber>31</FileNumber><FileType>1</FileType><tvExp>0</tvExp><tvExpOptDlg>0</tvExpOptDlg><bDave2>0</bDave2><PathWithFileName>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\nrfx_uarte.c</PathWithFileName><FilenameWithoutPath>nrfx_uarte.c</FilenameWithoutPath><RteFlg>0</RteFlg><bShared>0</bShared></File><File><GroupNumber>2</GroupNumber><FileNumber>32</FileNumber><FileType>1</FileType><tvExp>0</tvExp><tvExpOptDlg>0</tvExpOptDlg><bDave2>0</bDave2><PathWithFileName>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\prs\nrfx_prs.c</PathWithFileName><FilenameWithoutPath>nrfx_prs.c</FilenameWithoutPath><RteFlg>0</RteFlg><bShared>0</bShared></File></Group>
 
   <Group>
     <GroupName>nRF_Libraries</GroupName>
@@ -635,7 +635,7 @@
       <RteFlg>0</RteFlg>
       <bShared>0</bShared>
     </File>
-  </Group>
+  <File><GroupNumber>4</GroupNumber><FileNumber>33</FileNumber><FileType>1</FileType><tvExp>0</tvExp><tvExpOptDlg>0</tvExpOptDlg><bDave2>0</bDave2><PathWithFileName>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\components\libraries\log\src\nrf_log_backend_uart.c</PathWithFileName><FilenameWithoutPath>nrf_log_backend_uart.c</FilenameWithoutPath><RteFlg>0</RteFlg><bShared>0</bShared></File></Group>
 
   <Group>
     <GroupName>nRF_Segger_RTT</GroupName>
