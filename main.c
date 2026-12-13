@@ -49,6 +49,16 @@
 
 static uint8_t m_adv_handle = BLE_GAP_ADV_SET_HANDLE_NOT_SET;
 
+static volatile bool m_second_tick;
+APP_TIMER_DEF(m_second_timer);
+
+
+static void second_tick_handler(void * p_context)
+{
+    (void)p_context;
+    m_second_tick = true;
+}
+
 /** Advertising data: flags + complete local name. */
 static uint8_t m_adv_data[] =
 {
@@ -194,6 +204,9 @@ int main(void)
     wc_ble_init();
 
     APP_ERROR_CHECK(app_timer_init());
+    APP_ERROR_CHECK(app_timer_create(&m_second_timer, APP_TIMER_MODE_REPEATED,
+                                     second_tick_handler));
+    APP_ERROR_CHECK(app_timer_start(m_second_timer, APP_TIMER_TICKS(1000), NULL));
 
     wc_flash_init();
     NRF_LOG_FLUSH();
@@ -206,12 +219,18 @@ int main(void)
     advertising_init();
     advertising_start();
 
-    NRF_LOG_INFO("WordCard UI ready. BTN1: study/browse gesture, BTN2: mode/reset.");
+    NRF_LOG_INFO("WordCard UI ready. SW1=check SW2=cross; both 3s=screensaver.");
 
     for (;;)
     {
         bool busy = false;
         wc_button_event_t event;
+
+        if (m_second_tick)
+        {
+            m_second_tick = false;
+            wc_app_tick_1s();
+        }
 
         wc_ble_process();
 
@@ -222,14 +241,7 @@ int main(void)
                          (unsigned)event.id,
                          (unsigned)event.gesture);
 
-            if (event.id == WC_BTN_PRIMARY)
-            {
-                wc_app_handle_primary(event.gesture);
-            }
-            else
-            {
-                wc_app_handle_mode(event.gesture);
-            }
+            wc_app_handle_button(event.id, event.gesture);
         }
 
         if (wc_app_take_dirty())

@@ -85,6 +85,12 @@ static void save_progress(void)
 }
 
 
+static void reset_idle(void)
+{
+    m_app.idle_seconds = 0;
+}
+
+
 static void refresh_navigation(void)
 {
     int16_t first = first_unfamiliar();
@@ -162,6 +168,7 @@ static void mark_familiar(void)
 
 void wc_app_reset_progress(void)
 {
+    reset_idle();
     memset(m_app.familiar, 0, sizeof(m_app.familiar));
     m_app.complete = false;
     begin_word(0);
@@ -172,6 +179,7 @@ void wc_app_reset_progress(void)
 
 static void toggle_mode(void)
 {
+    reset_idle();
     m_app.mode = (m_app.mode == WC_MODE_STUDY) ? WC_MODE_BROWSE : WC_MODE_STUDY;
     m_app.revealed = false;
     m_app.result = WC_RESULT_NONE;
@@ -207,6 +215,10 @@ void wc_app_init(void)
     m_app.result = WC_RESULT_NONE;
     m_app.complete = (m_app.book->count == 0U);
     m_app.dirty = true;
+    m_app.screensaver = false;
+    m_app.screensaver_enabled = true;
+    m_app.screensaver_timeout_s = 120;
+    m_app.idle_seconds = 0;
 
     bool familiar[WC_MAX_WORDS];
     uint16_t stored_count = 0;
@@ -246,6 +258,22 @@ void wc_app_init(void)
     else
     {
         NRF_LOG_INFO("STORE: no saved progress, starting fresh.");
+    }
+
+    bool settings_enabled = false;
+    uint16_t settings_timeout = 0;
+
+    if (wc_store_load_settings(&settings_enabled, &settings_timeout))
+    {
+        m_app.screensaver_enabled = settings_enabled;
+        m_app.screensaver_timeout_s = settings_timeout;
+        NRF_LOG_INFO("STORE: restored screensaver enabled=%u timeout=%us.",
+                     (unsigned)settings_enabled,
+                     (unsigned)settings_timeout);
+    }
+    else
+    {
+        NRF_LOG_INFO("STORE: default screensaver enabled=1 timeout=120s.");
     }
 }
 
@@ -304,6 +332,8 @@ bool wc_app_set_familiar(uint16_t index, bool familiar)
         return false;
     }
 
+    reset_idle();
+
     if (m_app.familiar[index] == familiar)
     {
         return true;
@@ -330,96 +360,178 @@ bool wc_app_set_familiar(uint16_t index, bool familiar)
 }
 
 
-bool wc_app_set_mode(uint8_t mode)
+void wc_app_enter_screensaver(void)
 {
-    if (mode > 1U)
+    if (m_app.screensaver)
+    {
+        return;
+    }
+
+    m_app.screensaver = true;
+    m_app.idle_seconds = 0;
+    m_app.dirty = true;
+    NRF_LOG_INFO("Screensaver entered.");
+}
+
+
+static void exit_screensaver(void)
+{
+    if (!m_app.screensaver)
+    {
+        return;
+    }
+
+    m_app.screensaver = false;
+    m_app.idle_seconds = 0;
+    m_app.dirty = true;
+    NRF_LOG_INFO("Screensaver exited.");
+}
+
+
+void wc_app_tick_1s(void)
+{
+    if (m_app.screensaver || !m_app.screensaver_enabled)
+    {
+        return;
+    }
+
+    if (m_app.idle_seconds < 0xFFFFU)
+    {
+        m_app.idle_seconds++;
+    }
+
+    if (m_app.idle_seconds >= m_app.screensaver_timeout_s)
+    {
+        wc_app_enter_screensaver();
+    }
+}
+
+
+bool wc_app_set_screensaver_config(bool enabled, uint16_t timeout_s)
+{
+    if ((timeout_s < 10U) || (timeout_s > 86400U))
     {
         return false;
     }
 
-    if ((uint8_t)m_app.mode == mode)
+    m_app.screensaver_enabled = enabled;
+    m_app.screensaver_timeout_s = timeout_s;
+    m_app.idle_seconds = 0;
+
+    if (!enabled && m_app.screensaver)
     {
-        return true;
+        exit_screensaver();
     }
 
-    m_app.mode = (mode == 0U) ? WC_MODE_STUDY : WC_MODE_BROWSE;
-    refresh_navigation();
-    save_progress();
+    if (wc_store_ready() &&
+        !wc_store_save_settings(enabled, timeout_s))
+    {
+        NRF_LOG_WARNING("STORE: screensaver settings save failed.");
+    }
 
-    NRF_LOG_INFO("BLE mode -> %s.", wc_app_mode_name(m_app.mode));
+    NRF_LOG_INFO("Screensaver config: enabled=%u timeout=%us.",
+                 (unsigned)enabled, (unsigned)timeout_s);
     return true;
 }
 
 
-void wc_app_handle_primary(wc_gesture_t gesture)
+void wc_app_get_screensaver_config(bool * enabled, uint16_t * timeout_s)
 {
+    if (enabled != NULL)
+    {
+        *enabled = m_app.screensaver_enabled;
+    }
+    if (timeout_s != NULL)
+    {
+        *timeout_s = m_app.screensaver_timeout_s;
+    }
+}
+
+
+void wc_app_handle_button(wc_button_id_t id, wc_gesture_t gesture)
+{
+    if (id == WC_BTN_BOTH)
+    {
+        if (m_app.screensaver)
+        {
+            exit_screensaver();
+        }
+        else if (gesture == WC_GESTURE_BOTH_LONG)
+        {
+            wc_app_enter_screensaver();
+        }
+        return;
+    }
+
+    if (m_app.screensaver)
+    {
+        exit_screensaver();
+        return;
+    }
+
+    reset_idle();
+
     if (m_app.complete)
     {
         if (gesture == WC_GESTURE_LONG)
         {
-            wc_app_reset_progress();
+            if (id == WC_BTN_PRIMARY)
+            {
+                wc_app_reset_progress();
+            }
+            else
+            {
+                toggle_mode();
+            }
         }
         return;
     }
 
     if (m_app.mode == WC_MODE_STUDY)
     {
-        switch (gesture)
+        if (gesture == WC_GESTURE_SHORT)
         {
-            case WC_GESTURE_SHORT:
-                if (!m_app.revealed)
-                {
-                    m_app.revealed = true;
-                    m_app.result = WC_RESULT_KNOWN;
-                    m_app.dirty = true;
-                    NRF_LOG_INFO("Reveal, result=known.");
-                }
-                else
-                {
-                    advance(1);
-                }
-                break;
-
-            case WC_GESTURE_DOUBLE:
-                if (!m_app.revealed)
-                {
-                    m_app.revealed = true;
-                    m_app.result = WC_RESULT_UNKNOWN;
-                    m_app.dirty = true;
-                    NRF_LOG_INFO("Reveal, result=unknown.");
-                }
-                else
-                {
-                    advance(1);
-                }
-                break;
-
-            case WC_GESTURE_LONG:
+            if (!m_app.revealed)
+            {
+                m_app.revealed = true;
+                m_app.result = (id == WC_BTN_PRIMARY) ? WC_RESULT_KNOWN
+                                                      : WC_RESULT_UNKNOWN;
+                m_app.dirty = true;
+                NRF_LOG_INFO("Reveal, result=%s.", result_name(m_app.result));
+            }
+            else
+            {
+                advance(1);
+            }
+        }
+        else if (gesture == WC_GESTURE_LONG)
+        {
+            if (id == WC_BTN_PRIMARY)
+            {
                 mark_familiar();
-                break;
-
-            default:
-                break;
+            }
+            else
+            {
+                toggle_mode();
+            }
         }
     }
     else
     {
-        switch (gesture)
+        if (gesture == WC_GESTURE_SHORT)
         {
-            case WC_GESTURE_SHORT:
-                advance(1);
-                break;
-
-            case WC_GESTURE_DOUBLE:
-                advance(-1);
-                break;
-
-            case WC_GESTURE_LONG:
+            advance((id == WC_BTN_PRIMARY) ? 1 : -1);
+        }
+        else if (gesture == WC_GESTURE_LONG)
+        {
+            if (id == WC_BTN_PRIMARY)
+            {
                 mark_familiar();
-                break;
-
-            default:
-                break;
+            }
+            else
+            {
+                toggle_mode();
+            }
         }
     }
 
@@ -430,19 +542,6 @@ void wc_app_handle_primary(wc_gesture_t gesture)
                  (unsigned)m_app.revealed,
                  result_name(m_app.result),
                  (unsigned)m_app.complete);
-}
-
-
-void wc_app_handle_mode(wc_gesture_t gesture)
-{
-    if (gesture == WC_GESTURE_SHORT)
-    {
-        toggle_mode();
-    }
-    else if (gesture == WC_GESTURE_LONG)
-    {
-        wc_app_reset_progress();
-    }
 }
 
 

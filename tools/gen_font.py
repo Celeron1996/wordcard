@@ -47,6 +47,8 @@ FONTS = [
 # Latin baseline inside each cell.
 BASELINES = {"lat12": 10, "lat14": 11, "lat16": 13, "lat24": 21}
 
+EXTRA_LATIN = [0x2713, 0x00D7]  # check mark and multiplication sign
+
 
 def collect_codepoints():
     text = ""
@@ -57,7 +59,10 @@ def collect_codepoints():
     latin_extra = sorted({ord(ch) for ch in text
                           if 0x80 <= ord(ch) < 0x2E80})
     latin = list(range(0x20, 0x7F)) + [cp for cp in latin_extra if cp not in range(0x20, 0x7F)]
-    return cjk, latin
+    for cp in EXTRA_LATIN:
+        if cp not in latin:
+            latin.append(cp)
+    return cjk, sorted(latin)
 
 
 def threshold_image(img, level):
@@ -68,12 +73,40 @@ def render_cn(cp, size):
     font = ImageFont.truetype(str(CN_FONT_PATH), size)
     img = Image.new("L", (size, size), 0)
     draw = ImageDraw.Draw(img)
-    draw.text((0, 0), chr(cp), font=font, fill=255, anchor="lt")
+    draw.text((size / 2, size / 2), chr(cp), font=font, fill=255, anchor="mm")
     img = threshold_image(img, 96)
     return img, size
 
 
+def render_symbol(cp, size, cell_h):
+    width = max(8, size)
+    img = Image.new("L", (width, cell_h), 0)
+    draw = ImageDraw.Draw(img)
+    thickness = max(2, size // 7)
+
+    if cp == 0x2713:  # check mark
+        points = [
+            (width * 0.15, cell_h * 0.55),
+            (width * 0.42, cell_h * 0.80),
+            (width * 0.86, cell_h * 0.18),
+        ]
+        draw.line(points, fill=255, width=thickness, joint="curve")
+    else:  # multiplication sign
+        draw.line([(width * 0.20, cell_h * 0.20),
+                   (width * 0.80, cell_h * 0.80)],
+                  fill=255, width=thickness)
+        draw.line([(width * 0.80, cell_h * 0.20),
+                   (width * 0.20, cell_h * 0.80)],
+                  fill=255, width=thickness)
+
+    img = threshold_image(img, 128)
+    return img, width, cell_h
+
+
 def render_latin(cp, size, cell_h):
+    if cp in EXTRA_LATIN:
+        return render_symbol(cp, size, cell_h)
+
     font = ImageFont.truetype(str(LAT_FONT_PATH), size)
     baseline = BASELINES[f"lat{size}"]
     ch = chr(cp)
@@ -137,9 +170,12 @@ def build_font(name, path, size, fixed_w, cell_h, codepoints):
             advance = size
         else:
             img, cell_w, height = render_latin(cp, size, cell_h)
-            advance = int(round(ImageFont.truetype(str(path), size).getlength(chr(cp))))
-            if advance == 0:
-                advance = 1
+            if cp in EXTRA_LATIN:
+                advance = cell_w
+            else:
+                advance = int(round(ImageFont.truetype(str(path), size).getlength(chr(cp))))
+                if advance == 0:
+                    advance = 1
 
         # Detect accidental clipping before packing.
         bbox = img.getbbox()

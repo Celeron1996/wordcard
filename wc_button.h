@@ -6,16 +6,17 @@
 
 typedef enum
 {
-    WC_BTN_PRIMARY = 0,
-    WC_BTN_MODE,
+    WC_BTN_PRIMARY = 0,   /* SW1 / BUTTON1: check mark */
+    WC_BTN_SECONDARY,     /* SW2 / BUTTON2: cross mark */
     WC_BTN_COUNT,
+    WC_BTN_BOTH = 0xFF,
 } wc_button_id_t;
 
 typedef enum
 {
     WC_GESTURE_SHORT = 0,
-    WC_GESTURE_DOUBLE,
     WC_GESTURE_LONG,
+    WC_GESTURE_BOTH_LONG,
 } wc_gesture_t;
 
 typedef struct
