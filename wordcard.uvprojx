@@ -394,7 +394,7 @@
               <FileType>5</FileType>
               <FilePath>config\sdk_config.h</FilePath>
             </File>
-          </Files>
+          <File><FileName>epd.c</FileName><FileType>1</FileType><FilePath>epd.c</FilePath></File><File><FileName>epd.h</FileName><FileType>5</FileType><FilePath>epd.h</FilePath></File></Files>
         </Group>
         <Group>
           <GroupName>nRF_Drivers</GroupName>
@@ -404,7 +404,7 @@
               <FileType>1</FileType>
               <FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\soc\nrfx_atomic.c</FilePath>
             </File>
-          <File><FileName>nrf_drv_uart.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\integration\nrfx\legacy\nrf_drv_uart.c</FilePath></File><File><FileName>nrfx_uart.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\nrfx_uart.c</FilePath></File><File><FileName>nrfx_uarte.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\nrfx_uarte.c</FilePath></File><File><FileName>nrfx_prs.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\prs\nrfx_prs.c</FilePath></File></Files>
+          <File><FileName>nrf_drv_uart.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\integration\nrfx\legacy\nrf_drv_uart.c</FilePath></File><File><FileName>nrfx_uart.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\nrfx_uart.c</FilePath></File><File><FileName>nrfx_uarte.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\nrfx_uarte.c</FilePath></File><File><FileName>nrfx_prs.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\prs\nrfx_prs.c</FilePath></File><File><FileName>nrfx_spim.c</FileName><FileType>1</FileType><FilePath>..\..\..\Nordic-semiconductor\nRF5_SDK_17.1.1_8173c8a\modules\nrfx\drivers\src\nrfx_spim.c</FilePath></File></Files>
         </Group>
         <Group>
           <GroupName>nRF_Libraries</GroupName>

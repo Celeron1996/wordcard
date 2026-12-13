@@ -9,6 +9,7 @@
 - 广播设备名 `WordCard`，可被 nRF Connect 等 App 扫描连接
 - 连接/断开事件处理，断开后自动重新广播
 - UART 日志输出（1000000 8N1，TX = P0.06）
+- 1.54 寸 240×240 六色墨水屏驱动（IST7513，SPI，测试图案默认关闭）
 - LED1 状态指示（PCA10040）：
   - 广播中：LED1 亮
   - 已连接：LED1 灭
@@ -20,6 +21,7 @@ software/
 ├─ wordcard.uvprojx          Keil MDK5 工程
 ├─ wordcard.uvoptx           工程选项（已配置 J-Link 调试器）
 ├─ main.c                    应用入口
+├─ epd.c / epd.h             1.54 寸六色墨水屏驱动
 ├─ flash_softdevice.bat      SoftDevice 强制全片擦除+烧录脚本
 ├─ config/
 │  └─ sdk_config.h           SDK 配置（基于 ble_app_uart 示例配置裁剪）
@@ -144,6 +146,69 @@ flash_softdevice.bat
 > RTT 后端已关闭（`NRF_LOG_BACKEND_RTT_ENABLED 0`）。如果以后想同时保留
 > RTT，把该宏改回 1 即可；工程里 RTT 源文件仍然保留。
 
+## 墨水屏 EPD（1.54 寸 240×240 六色）
+
+- 型号：OSPTEK EPD0154A10A3
+- 驱动 IC：IST7513
+- 接口：4-wire SPI，模式 0，2 MHz
+- 分辨率：240×240，4 bit/pixel，帧缓存 28,800 字节
+- 颜色：黑、白、黄、红、蓝、绿
+
+### 接线
+
+墨水屏底板 CN1（1×8，2.54 mm）接到 nRF52832 底板的 **P7**（2×5，2.54 mm）。
+P7 原理图上的丝印是 `OLED1/LI3SD`，接 EPD 时不能同时插 OLED。
+
+| EPD CN1 | 信号 | nRF52832 | P7 引脚 |
+|---|---|---|---|
+| 1 | BUSY | P0.22 | 8 |
+| 2 | RST | P0.23 | 7 |
+| 3 | DC | P0.24 | 6 |
+| 4 | CS | P0.25 | 5 |
+| 5 | CLK | P0.26 | 4 |
+| 6 | SDA | P0.27 | 3 |
+| 7 | VDD_3V3 | 3.3 V | 10 |
+| 8 | GND | GND | 9 |
+
+P7 的 1、2 脚不用。接线前先用万用表确认 P7 的 3.3 V 和 GND，避免接反。
+
+### 启用测试图案
+
+屏幕接好后，把 `epd.h` 里的：
+
+```c
+#define EPD_DEMO_ENABLE 0
+```
+
+改为：
+
+```c
+#define EPD_DEMO_ENABLE 1
+```
+
+重新编译、下载。复位后会先启动 BLE，然后刷新屏幕，显示 6 条颜色条
+（黑/白/黄/红/蓝/绿）。六色全刷比较慢，通常需要十几秒；BUSY 超时设为 30 秒。
+
+### 驱动接口
+
+`epd.h` 提供：
+
+```c
+epd_init();                 // 初始化 GPIO/SPIM1 并发送 IST7513 初始化序列
+epd_clear(color);           // 填充整个帧缓存
+epd_set_pixel(x, y, color); // 写单个像素
+epd_fill_rect(x, y, w, h, color);
+epd_display();              // 发送帧缓存 + PON + DRF + POF
+epd_test_pattern();         // 六色测试图案
+epd_sleep();                // 深度睡眠
+```
+
+修改 `epd.c` 顶部可调整引脚、SPI 频率和 BUSY 超时；修改 `epd.h` 可调整
+`EPD_ENABLE` / `EPD_DEMO_ENABLE`。
+
+> 当前屏幕尚未连接到开发板，所以 `EPD_DEMO_ENABLE` 保持 0，固件不会在启动时
+> 访问墨水屏。驱动代码已经编译验证；接好线后再改为 1 进行实际上屏测试。
+
 ## J-Link 驱动问题
 
 如果 Keil 报错：
@@ -172,6 +237,10 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 - 串口日志 TX 引脚 / 波特率：
   `config/sdk_config.h` 中的 `NRF_LOG_BACKEND_UART_TX_PIN`、
   `NRF_LOG_BACKEND_UART_BAUDRATE`
+- 墨水屏引脚 / SPI 频率 / BUSY 超时：
+  `epd.c` 顶部的 `EPD_*_PIN`、`EPD_SPI_FREQUENCY`、`EPD_BUSY_TIMEOUT_MS`
+- 墨水屏测试图案开关：
+  `epd.h` 中的 `EPD_DEMO_ENABLE`
 - BLE 连接数、MTU、GATT 表大小、日志开关：
   `config/sdk_config.h`
 - 新增 SDK 源文件：
@@ -180,6 +249,8 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 程序大小：Code ≈ 10.2 KB，RO-data ≈ 2.9 KB，RW-data 160 B，ZI-data ≈ 3.5 KB
+- 程序大小（EPD 测试关闭）：Code ≈ 10.3 KB，RO-data ≈ 2.9 KB，RW-data 160 B，ZI-data ≈ 3.6 KB
+- EPD 测试打开时：ZI-data ≈ 32.4 KB（含 28,800 字节帧缓存），仍在应用 RAM 范围内
 - 已通过 J-Link 下载到开发板
 - 串口日志已在 COM4（1000000 8N1）实测，启动日志共 168 字节，BLE 广播正常
+- 墨水屏驱动已编译/链接验证；实际屏幕尚未接线测试

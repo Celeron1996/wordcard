@@ -32,6 +32,8 @@
 #include "nrf_log_ctrl.h"
 #include "nrf_log_default_backends.h"
 
+#include "epd.h"
+
 #define APP_BLE_CONN_CFG_TAG    1                                       /**< SoftDevice BLE configuration tag. */
 #define APP_BLE_OBSERVER_PRIO   3                                       /**< BLE event observer priority. */
 #define DEVICE_NAME             "WordCard"                              /**< Bluetooth device name. */
@@ -171,6 +173,12 @@ int main(void)
     gap_params_init();
     advertising_init();
     advertising_start();
+
+#if EPD_ENABLE && EPD_DEMO_ENABLE
+    epd_init();
+    epd_test_pattern();
+    epd_display();
+#endif
 
     for (;;)
     {
