@@ -27,4 +27,10 @@ bool wc_store_save(const bool * familiar,
 bool wc_store_load_settings(bool * enabled, uint16_t * timeout_s);
 bool wc_store_save_settings(bool enabled, uint16_t timeout_s);
 
+bool wc_store_read_file(const char * name, void * data, uint32_t max_len,
+                        uint32_t * out_len);
+bool wc_store_write_file(const char * name, const void * data, uint32_t len);
+bool wc_store_rename_file(const char * from, const char * to);
+bool wc_store_remove_file(const char * name);
+
 #endif /* WC_STORE_H */

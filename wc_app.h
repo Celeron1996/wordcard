@@ -39,6 +39,7 @@ typedef struct
 } wc_app_t;
 
 void wc_app_init(void);
+void wc_app_adopt_book(const wc_wordbook_t * book);
 
 const wc_app_t * wc_app_state(void);
 bool wc_app_take_dirty(void);

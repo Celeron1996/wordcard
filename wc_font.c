@@ -13,6 +13,9 @@
  * only reads them and never allocates.
  */
 
+static const wc_font_t * m_cn16_overlay;
+
+
 static const wc_font_t * font_get(wc_font_id_t id)
 {
     switch (id)
@@ -100,14 +103,34 @@ static const wc_glyph_t * glyph_find(const wc_font_t * font, uint32_t cp)
 }
 
 
-static const wc_font_t * pick_font(wc_font_id_t cjk_font, wc_font_id_t latin_font, uint32_t cp)
+void wc_font_set_cn16_overlay(const wc_font_t * font)
 {
-    if ((cp >= 0x2E80U) && (cjk_font != WC_FONT_NONE))
+    m_cn16_overlay = font;
+}
+
+
+static const wc_glyph_t * glyph_lookup(wc_font_id_t id,
+                                       uint32_t    cp,
+                                       const wc_font_t ** out_font)
+{
+    if ((id == WC_FONT_CN16) && (m_cn16_overlay != NULL))
     {
-        return font_get(cjk_font);
+        const wc_glyph_t * glyph = glyph_find(m_cn16_overlay, cp);
+
+        if (glyph != NULL)
+        {
+            *out_font = m_cn16_overlay;
+            return glyph;
+        }
     }
 
-    return font_get(latin_font);
+    const wc_font_t * font = font_get(id);
+    if (out_font != NULL)
+    {
+        *out_font = font;
+    }
+
+    return (font != NULL) ? glyph_find(font, cp) : NULL;
 }
 
 
@@ -175,14 +198,11 @@ uint16_t wc_font_text_width(wc_font_id_t cjk_font, wc_font_id_t latin_font, cons
     while ((p != NULL) && (*p != '\0'))
     {
         uint32_t cp = utf8_next(&p);
-        const wc_font_t * font = pick_font(cjk_font, latin_font, cp);
-
-        if (font == NULL)
-        {
-            continue;
-        }
-
-        const wc_glyph_t * glyph = glyph_find(font, cp);
+        wc_font_id_t font_id = ((cp >= 0x2E80U) && (cjk_font != WC_FONT_NONE))
+                                   ? cjk_font : latin_font;
+        const wc_font_t * font = NULL;
+        const wc_glyph_t * glyph = glyph_lookup(font_id, cp, &font);
+        (void)font;
 
         if (glyph != NULL)
         {
@@ -211,14 +231,11 @@ void wc_font_draw_text(wc_font_id_t cjk_font,
     while ((p != NULL) && (*p != '\0'))
     {
         uint32_t cp = utf8_next(&p);
-        const wc_font_t * font = pick_font(cjk_font, latin_font, cp);
-
-        if (font == NULL)
-        {
-            continue;
-        }
-
-        const wc_glyph_t * glyph = glyph_find(font, cp);
+        wc_font_id_t font_id = ((cp >= 0x2E80U) && (cjk_font != WC_FONT_NONE))
+                                   ? cjk_font : latin_font;
+        const wc_font_t * font = NULL;
+        const wc_glyph_t * glyph = glyph_lookup(font_id, cp, &font);
+        (void)font;
 
         if (glyph != NULL)
         {

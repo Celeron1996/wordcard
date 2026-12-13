@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "nrf_log.h"
+#include "wc_book.h"
 #include "wc_store.h"
 
 static wc_app_t m_app;
@@ -208,7 +209,7 @@ static void toggle_mode(void)
 void wc_app_init(void)
 {
     memset(&m_app, 0, sizeof(m_app));
-    m_app.book = &wc_demo_book;
+    m_app.book = wc_book_active();
     m_app.mode = WC_MODE_STUDY;
     m_app.index = 0;
     m_app.revealed = false;
@@ -275,6 +276,29 @@ void wc_app_init(void)
     {
         NRF_LOG_INFO("STORE: default screensaver enabled=1 timeout=120s.");
     }
+}
+
+
+void wc_app_adopt_book(const wc_wordbook_t * book)
+{
+    if ((book == NULL) || (book->count == 0U))
+    {
+        return;
+    }
+
+    m_app.book = book;
+    memset(m_app.familiar, 0, sizeof(m_app.familiar));
+    m_app.mode = WC_MODE_STUDY;
+    m_app.index = 0;
+    m_app.revealed = false;
+    m_app.result = WC_RESULT_NONE;
+    m_app.complete = false;
+    m_app.screensaver = false;
+    m_app.idle_seconds = 0;
+    m_app.dirty = true;
+    save_progress();
+
+    NRF_LOG_INFO("BOOK: adopted %u words.", (unsigned)book->count);
 }
 
 
@@ -390,6 +414,11 @@ static void exit_screensaver(void)
 
 void wc_app_tick_1s(void)
 {
+    if (wc_book_upload_active())
+    {
+        return;
+    }
+
     if (m_app.screensaver || !m_app.screensaver_enabled)
     {
         return;
@@ -450,6 +479,11 @@ void wc_app_get_screensaver_config(bool * enabled, uint16_t * timeout_s)
 
 void wc_app_handle_button(wc_button_id_t id, wc_gesture_t gesture)
 {
+    if (wc_book_upload_active())
+    {
+        return;
+    }
+
     if (id == WC_BTN_BOTH)
     {
         if (m_app.screensaver)
