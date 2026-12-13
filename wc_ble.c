@@ -32,6 +32,9 @@
 #define WC_BLE_CMD_BEGIN_UPLOAD      0x10U
 #define WC_BLE_CMD_END_UPLOAD        0x11U
 #define WC_BLE_CMD_ABORT_UPLOAD      0x12U
+#define WC_BLE_CMD_LIST_BOOKS        0x13U
+#define WC_BLE_CMD_SELECT_BOOK       0x14U
+#define WC_BLE_CMD_DELETE_BOOK       0x15U
 
 #define WC_BLE_RSP_FLAG         0x80U
 #define WC_BLE_STATUS_OK        0x00U
@@ -78,6 +81,7 @@ static uint32_t add_characteristic(uint16_t uuid,
     memset(&char_md, 0, sizeof(char_md));
     char_md.char_props.read = props_read;
     char_md.char_props.write = props_write;
+    char_md.char_props.write_wo_resp = props_write;
     char_md.char_props.notify = props_notify;
 
     ble_gatts_attr_md_t cccd_md;
@@ -321,11 +325,11 @@ static void process_command(void)
         {
             bool ok = false;
 
-            if (m_cmd_len >= 3U)
+            if (m_cmd_len >= 4U)
             {
-                uint16_t total = (uint16_t)((uint16_t)m_cmd[1] |
-                                            ((uint16_t)m_cmd[2] << 8));
-                ok = wc_book_begin_upload(total);
+                uint16_t total = (uint16_t)((uint16_t)m_cmd[2] |
+                                            ((uint16_t)m_cmd[3] << 8));
+                ok = wc_book_begin_upload(m_cmd[1], total);
             }
 
             response[0] = command | WC_BLE_RSP_FLAG;
@@ -355,6 +359,57 @@ static void process_command(void)
             wc_book_abort_upload();
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = WC_BLE_STATUS_OK;
+            send_response(response, 2U);
+            break;
+        }
+
+        case WC_BLE_CMD_LIST_BOOKS:
+        {
+            uint8_t mask = 0;
+            uint8_t active = 0xFF;
+            wc_book_list(&mask, &active);
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_OK;
+            response[2] = mask;
+            response[3] = active;
+            send_response(response, 4U);
+            break;
+        }
+
+        case WC_BLE_CMD_SELECT_BOOK:
+        {
+            bool ok = (m_cmd_len >= 2U) && wc_book_select(m_cmd[1]);
+
+            if (ok)
+            {
+                wc_app_adopt_book(wc_book_active());
+            }
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            send_response(response, 2U);
+            break;
+        }
+
+        case WC_BLE_CMD_DELETE_BOOK:
+        {
+            uint8_t mask_before = 0;
+            uint8_t active_before = 0xFF;
+            uint8_t mask_after = 0;
+            uint8_t active_after = 0xFF;
+            wc_book_list(&mask_before, &active_before);
+
+            bool ok = (m_cmd_len >= 2U) && wc_book_delete(m_cmd[1]);
+            wc_book_list(&mask_after, &active_after);
+
+            if (ok && (active_before != active_after))
+            {
+                wc_app_adopt_book(wc_book_active());
+            }
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
             send_response(response, 2U);
             break;
         }

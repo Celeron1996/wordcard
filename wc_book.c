@@ -1,5 +1,6 @@
 #include "wc_book.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "app_timer.h"
@@ -8,8 +9,9 @@
 #include "wc_font.h"
 #include "wc_store.h"
 
-#define WC_BOOK_FILE        "book.bin"
-#define WC_BOOK_TMP         "book.tmp"
+#define WC_BOOK_LEGACY      "book.bin"
+#define WC_BOOK_CFG         "bookcfg"
+#define WC_BOOK_CFG_SIZE    6U
 #define WC_BOOK_HEADER      12U
 #define WC_BOOK_VERSION     1U
 
@@ -20,7 +22,11 @@ static wc_wordbook_t m_book;
 static wc_font_t m_font;
 static bool m_uploaded;
 
+static uint8_t m_slot_mask;
+static uint8_t m_active_slot = 0xFFU;
+
 static bool m_upload_active;
+static uint8_t m_upload_slot;
 static uint16_t m_upload_expected;
 static uint16_t m_upload_length;
 
@@ -35,6 +41,12 @@ static uint32_t get_u32(const uint8_t * p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+
+static void slot_name(uint8_t slot, bool temporary, char * name, size_t size)
+{
+    snprintf(name, size, "book%u.%s", (unsigned)slot, temporary ? "tmp" : "bin");
 }
 
 
@@ -163,11 +175,75 @@ static void apply_book(void)
 }
 
 
-void wc_book_init(void)
+static void clear_book(void)
 {
     m_uploaded = false;
-    m_upload_active = false;
     wc_font_set_cn16_overlay(NULL);
+}
+
+
+static bool save_cfg(void)
+{
+    uint8_t cfg[WC_BOOK_CFG_SIZE];
+    cfg[0] = 'W';
+    cfg[1] = 'B';
+    cfg[2] = 'K';
+    cfg[3] = '1';
+    cfg[4] = m_slot_mask;
+    cfg[5] = m_active_slot;
+
+    return wc_store_write_file(WC_BOOK_CFG, cfg, sizeof(cfg));
+}
+
+
+static bool load_cfg(void)
+{
+    uint8_t cfg[WC_BOOK_CFG_SIZE];
+    uint32_t length = 0;
+
+    if (!wc_store_read_file(WC_BOOK_CFG, cfg, sizeof(cfg), &length) ||
+        (length != sizeof(cfg)) ||
+        (cfg[0] != 'W') || (cfg[1] != 'B') || (cfg[2] != 'K') || (cfg[3] != '1'))
+    {
+        return false;
+    }
+
+    m_slot_mask = cfg[4] & 0x0FU;
+    m_active_slot = cfg[5];
+
+    return true;
+}
+
+
+static bool load_slot(uint8_t slot)
+{
+    if (slot >= WC_BOOK_SLOT_COUNT)
+    {
+        return false;
+    }
+
+    char name[16];
+    uint32_t length = 0;
+    slot_name(slot, false, name, sizeof(name));
+
+    if (!wc_store_read_file(name, m_package, sizeof(m_package), &length) ||
+        !parse_package(length))
+    {
+        return false;
+    }
+
+    apply_book();
+    m_active_slot = slot;
+    return true;
+}
+
+
+void wc_book_init(void)
+{
+    clear_book();
+    m_upload_active = false;
+    m_slot_mask = 0;
+    m_active_slot = 0xFFU;
 
     if (!wc_store_ready())
     {
@@ -175,19 +251,62 @@ void wc_book_init(void)
         return;
     }
 
+    /* Migrate the first single-book firmware file to slot 0. */
     uint32_t length = 0;
 
-    if (wc_store_read_file(WC_BOOK_FILE, m_package, sizeof(m_package), &length) &&
+    if (wc_store_read_file(WC_BOOK_LEGACY, m_package, sizeof(m_package), &length) &&
         parse_package(length))
     {
+        uint8_t probe;
+        uint32_t probe_len = 0;
+        bool slot0_exists = wc_store_read_file("book0.bin", &probe, 1, &probe_len);
+
+        if (!slot0_exists)
+        {
+            (void)wc_store_rename_file(WC_BOOK_LEGACY, "book0.bin");
+        }
+
         apply_book();
-        NRF_LOG_INFO("BOOK: loaded %u words, %u glyphs.",
-                     (unsigned)m_book.count, (unsigned)m_font.count);
+        m_slot_mask |= 1U;
+        m_active_slot = 0;
+        (void)save_cfg();
+        NRF_LOG_INFO("BOOK: migrated single-book file to slot 0.");
+        return;
     }
-    else
+
+    if (load_cfg())
     {
-        NRF_LOG_INFO("BOOK: no valid uploaded book, using demo.");
+        if ((m_active_slot < WC_BOOK_SLOT_COUNT) &&
+            ((m_slot_mask & (1U << m_active_slot)) != 0U) &&
+            load_slot(m_active_slot))
+        {
+            NRF_LOG_INFO("BOOK: loaded slot %u, %u words, %u glyphs.",
+                         (unsigned)m_active_slot,
+                         (unsigned)m_book.count, (unsigned)m_font.count);
+            return;
+        }
+
+        for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
+        {
+            if ((m_slot_mask & (1U << slot)) != 0U)
+            {
+                if (load_slot(slot))
+                {
+                    (void)save_cfg();
+                    NRF_LOG_INFO("BOOK: loaded fallback slot %u.", (unsigned)slot);
+                    return;
+                }
+
+                m_slot_mask &= (uint8_t)~(1U << slot);
+            }
+        }
     }
+
+    clear_book();
+    m_slot_mask = 0;
+    m_active_slot = 0xFFU;
+    (void)save_cfg();
+    NRF_LOG_INFO("BOOK: no uploaded book, using demo.");
 }
 
 
@@ -203,17 +322,20 @@ const wc_font_t * wc_book_cn16_font(void)
 }
 
 
-bool wc_book_begin_upload(uint16_t total_len)
+bool wc_book_begin_upload(uint8_t slot, uint16_t total_len)
 {
-    if ((total_len < WC_BOOK_HEADER) || (total_len > WC_BOOK_MAX_PACKAGE))
+    if ((slot >= WC_BOOK_SLOT_COUNT) ||
+        (total_len < WC_BOOK_HEADER) || (total_len > WC_BOOK_MAX_PACKAGE))
     {
         return false;
     }
 
+    m_upload_slot = slot;
     m_upload_expected = total_len;
     m_upload_length = 0;
     m_upload_active = true;
-    NRF_LOG_INFO("BOOK: upload begin, %u bytes.", (unsigned)total_len);
+    NRF_LOG_INFO("BOOK: upload slot %u begin, %u bytes.",
+                 (unsigned)slot, (unsigned)total_len);
     return true;
 }
 
@@ -259,21 +381,96 @@ bool wc_book_finish_upload(void)
         return false;
     }
 
-    if (!wc_store_write_file(WC_BOOK_TMP, m_package, m_upload_length) ||
-        !wc_store_rename_file(WC_BOOK_TMP, WC_BOOK_FILE))
+    char tmp_name[16];
+    char slot_file[16];
+    slot_name(m_upload_slot, true, tmp_name, sizeof(tmp_name));
+    slot_name(m_upload_slot, false, slot_file, sizeof(slot_file));
+
+    if (!wc_store_write_file(tmp_name, m_package, m_upload_length) ||
+        !wc_store_rename_file(tmp_name, slot_file))
     {
-        NRF_LOG_ERROR("BOOK: save failed.");
-        (void)wc_store_remove_file(WC_BOOK_TMP);
+        NRF_LOG_ERROR("BOOK: save slot %u failed.", (unsigned)m_upload_slot);
+        (void)wc_store_remove_file(tmp_name);
         wc_book_init();
         return false;
     }
 
     apply_book();
+    m_active_slot = m_upload_slot;
+    m_slot_mask |= (uint8_t)(1U << m_upload_slot);
+    (void)save_cfg();
+
     uint32_t elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), started);
-    NRF_LOG_INFO("BOOK: uploaded %u words, %u glyphs (%u ms).",
+    NRF_LOG_INFO("BOOK: uploaded slot %u, %u words, %u glyphs (%u ms).",
+                 (unsigned)m_active_slot,
                  (unsigned)m_book.count, (unsigned)m_font.count,
                  (unsigned)(((uint64_t)elapsed * 1000U) / APP_TIMER_TICKS(1000)));
     return true;
+}
+
+
+bool wc_book_select(uint8_t slot)
+{
+    if ((slot >= WC_BOOK_SLOT_COUNT) ||
+        ((m_slot_mask & (1U << slot)) == 0U) ||
+        !load_slot(slot))
+    {
+        return false;
+    }
+
+    (void)save_cfg();
+    NRF_LOG_INFO("BOOK: selected slot %u.", (unsigned)slot);
+    return true;
+}
+
+
+bool wc_book_delete(uint8_t slot)
+{
+    if ((slot >= WC_BOOK_SLOT_COUNT) ||
+        ((m_slot_mask & (1U << slot)) == 0U))
+    {
+        return false;
+    }
+
+    char name[16];
+    slot_name(slot, false, name, sizeof(name));
+    (void)wc_store_remove_file(name);
+    m_slot_mask &= (uint8_t)~(1U << slot);
+
+    if (m_active_slot == slot)
+    {
+        clear_book();
+        m_active_slot = 0xFFU;
+
+        for (uint8_t next = 0; next < WC_BOOK_SLOT_COUNT; next++)
+        {
+            if ((m_slot_mask & (1U << next)) != 0U)
+            {
+                if (load_slot(next))
+                {
+                    break;
+                }
+                m_slot_mask &= (uint8_t)~(1U << next);
+            }
+        }
+    }
+
+    (void)save_cfg();
+    NRF_LOG_INFO("BOOK: deleted slot %u.", (unsigned)slot);
+    return true;
+}
+
+
+void wc_book_list(uint8_t * mask, uint8_t * active_slot)
+{
+    if (mask != NULL)
+    {
+        *mask = m_slot_mask;
+    }
+    if (active_slot != NULL)
+    {
+        *active_slot = m_active_slot;
+    }
 }
 
 
