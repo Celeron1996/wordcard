@@ -1,0 +1,347 @@
+#include "wc_ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "app_util.h"
+#include "nrf.h"
+#include "nrf_log.h"
+
+#include "epd_mono.h"
+#include "wc_font.h"
+
+#define UI_WIDTH        152
+#define UI_HEIGHT       152
+#define UI_HEADER_H     21
+#define UI_FOOTER_Y     132
+#define UI_MARGIN       4
+#define UI_BODY_WIDTH   (UI_WIDTH - 2 * UI_MARGIN)
+
+
+static void fill_rect(int16_t x, int16_t y, int16_t w, int16_t h, epd_mono_color_t color)
+{
+    epd_mono_fill_rect((uint16_t)x, (uint16_t)y, (uint16_t)w, (uint16_t)h, color);
+}
+
+
+static void hline(int16_t x0, int16_t x1, int16_t y)
+{
+    if (x1 >= x0)
+    {
+        fill_rect(x0, y, (int16_t)(x1 - x0 + 1), 1, EPD_MONO_BLACK);
+    }
+}
+
+
+static int16_t text_width(wc_font_id_t cjk_font, wc_font_id_t latin_font, const char * text)
+{
+    return (int16_t)wc_font_text_width(cjk_font, latin_font, text);
+}
+
+
+static void text_at(wc_font_id_t cjk_font,
+                    wc_font_id_t latin_font,
+                    int16_t      x,
+                    int16_t      y,
+                    const char * text,
+                    epd_mono_color_t color)
+{
+    wc_font_draw_text(cjk_font, latin_font, x, y, text, color);
+}
+
+
+static void text_center(wc_font_id_t cjk_font,
+                        wc_font_id_t latin_font,
+                        int16_t      y,
+                        const char * text,
+                        epd_mono_color_t color)
+{
+    int16_t w = text_width(cjk_font, latin_font, text);
+    int16_t x = (int16_t)((UI_WIDTH - w) / 2);
+
+    if (x < 0)
+    {
+        x = 0;
+    }
+
+    text_at(cjk_font, latin_font, x, y, text, color);
+}
+
+
+static uint32_t utf8_next(const char ** p_text)
+{
+    const uint8_t * p = (const uint8_t *)*p_text;
+    uint8_t c = *p++;
+
+    if (c < 0x80U)
+    {
+        *p_text = (const char *)p;
+        return c;
+    }
+    if ((c & 0xE0U) == 0xC0U)
+    {
+        uint32_t cp = (uint32_t)(c & 0x1FU) << 6;
+        cp |= (uint32_t)(*p++ & 0x3FU);
+        *p_text = (const char *)p;
+        return cp;
+    }
+    if ((c & 0xF0U) == 0xE0U)
+    {
+        uint32_t cp = (uint32_t)(c & 0x0FU) << 12;
+        cp |= (uint32_t)(*p++ & 0x3FU) << 6;
+        cp |= (uint32_t)(*p++ & 0x3FU);
+        *p_text = (const char *)p;
+        return cp;
+    }
+    if ((c & 0xF8U) == 0xF0U)
+    {
+        uint32_t cp = (uint32_t)(c & 0x07U) << 18;
+        cp |= (uint32_t)(*p++ & 0x3FU) << 12;
+        cp |= (uint32_t)(*p++ & 0x3FU) << 6;
+        cp |= (uint32_t)(*p++ & 0x3FU);
+        *p_text = (const char *)p;
+        return cp;
+    }
+
+    *p_text = (const char *)p;
+    return 0xFFFDU;
+}
+
+
+static uint8_t draw_wrapped(wc_font_id_t cjk_font,
+                            wc_font_id_t latin_font,
+                            int16_t      first_y,
+                            int16_t      max_width,
+                            int16_t      line_height,
+                            uint8_t      max_lines,
+                            const char * text,
+                            epd_mono_color_t color)
+{
+    char line[128];
+    uint8_t line_len = 0;
+    int16_t line_w = 0;
+    uint8_t line_count = 0;
+    const char * p = text;
+
+    line[0] = '\0';
+
+    while ((p != NULL) && (*p != '\0'))
+    {
+        const char * char_start = p;
+        (void)utf8_next(&p);
+        uint8_t char_len = (uint8_t)(p - char_start);
+
+        char piece[5];
+        if (char_len > sizeof(piece) - 1U)
+        {
+            break;
+        }
+        memcpy(piece, char_start, char_len);
+        piece[char_len] = '\0';
+
+        int16_t char_w = text_width(cjk_font, latin_font, piece);
+
+        if ((line_len > 0U) && ((line_w + char_w) > max_width))
+        {
+            text_center(cjk_font, latin_font,
+                        (int16_t)(first_y + line_count * line_height),
+                        line, color);
+            line_count++;
+
+            if (line_count >= max_lines)
+            {
+                return line_count;
+            }
+
+            line_len = 0;
+            line_w = 0;
+            line[0] = '\0';
+        }
+
+        if ((uint16_t)line_len + char_len >= sizeof(line))
+        {
+            break;
+        }
+
+        memcpy(&line[line_len], piece, char_len);
+        line_len = (uint8_t)(line_len + char_len);
+        line[line_len] = '\0';
+        line_w = (int16_t)(line_w + char_w);
+    }
+
+    if (line_len > 0U)
+    {
+        text_center(cjk_font, latin_font,
+                    (int16_t)(first_y + line_count * line_height),
+                    line, color);
+        line_count++;
+    }
+
+    return line_count;
+}
+
+
+static void draw_header(const wc_app_t * app)
+{
+    char progress[16];
+    uint16_t count = app->book->count;
+    uint16_t shown = app->complete ? count : (uint16_t)(app->index + 1U);
+
+    fill_rect(0, 0, UI_WIDTH, UI_HEADER_H, EPD_MONO_BLACK);
+
+    text_at(WC_FONT_CN16, WC_FONT_CN16, 5, 2,
+            (app->mode == WC_MODE_STUDY) ? "背单词" : "刷词",
+            EPD_MONO_WHITE);
+
+    snprintf(progress, sizeof(progress), "%u/%u", (unsigned)shown, (unsigned)count);
+    int16_t w = text_width(WC_FONT_LAT12, WC_FONT_LAT12, progress);
+    text_at(WC_FONT_LAT12, WC_FONT_LAT12, (int16_t)(UI_WIDTH - 5 - w), 4,
+            progress, EPD_MONO_WHITE);
+}
+
+
+static void draw_word(const wc_app_t * app)
+{
+    const wc_word_t * word = &app->book->words[app->index];
+    wc_font_id_t font = WC_FONT_LAT24;
+    int16_t y = 26;
+
+    if (text_width(WC_FONT_LAT24, WC_FONT_LAT24, word->word) > UI_BODY_WIDTH)
+    {
+        font = WC_FONT_LAT16;
+        y = 32;
+
+        if (text_width(WC_FONT_LAT16, WC_FONT_LAT16, word->word) > UI_BODY_WIDTH)
+        {
+            font = WC_FONT_LAT12;
+            y = 35;
+        }
+    }
+
+    text_center(font, font, y, word->word, EPD_MONO_BLACK);
+    text_center(WC_FONT_LAT14, WC_FONT_LAT14, 58, word->phonetic, EPD_MONO_BLACK);
+}
+
+
+static void draw_meaning(const wc_app_t * app)
+{
+    const wc_word_t * word = &app->book->words[app->index];
+
+    hline(32, 119, 76);
+
+    if (app->revealed)
+    {
+        (void)draw_wrapped(WC_FONT_CN16, WC_FONT_LAT16,
+                           82, UI_BODY_WIDTH, 18, 2,
+                           word->meaning, EPD_MONO_BLACK);
+    }
+    else
+    {
+        text_center(WC_FONT_CN12, WC_FONT_LAT12, 94, "轻触揭晓", EPD_MONO_BLACK);
+    }
+}
+
+
+static void draw_footer(const wc_app_t * app)
+{
+    const char * hint;
+
+    hline(0, UI_WIDTH - 1, UI_FOOTER_Y);
+
+    if (app->complete)
+    {
+        hint = "长按 重置进度";
+    }
+    else if (app->mode == WC_MODE_BROWSE)
+    {
+        hint = "短按继续 长按熟悉";
+    }
+    else if (!app->revealed)
+    {
+        hint = "短按 认识 双击 不会";
+    }
+    else if (app->result == WC_RESULT_UNKNOWN)
+    {
+        hint = "生词 短按继续 长按熟悉";
+    }
+    else
+    {
+        hint = "认识 短按继续 长按熟悉";
+    }
+
+    text_center(WC_FONT_CN14, WC_FONT_LAT14, 136, hint, EPD_MONO_BLACK);
+}
+
+
+static void draw_completion(const wc_app_t * app)
+{
+    char stats[16];
+
+    text_center(WC_FONT_CN16, WC_FONT_CN16, 46, "本词书", EPD_MONO_BLACK);
+    text_center(WC_FONT_CN16, WC_FONT_CN16, 68, "全部熟悉", EPD_MONO_BLACK);
+    hline(48, 103, 88);
+
+    snprintf(stats, sizeof(stats), "%u / %u",
+             (unsigned)app->book->count, (unsigned)app->book->count);
+    text_center(WC_FONT_LAT24, WC_FONT_LAT24, 96, stats, EPD_MONO_BLACK);
+}
+
+
+static void dwt_init(void)
+{
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    DWT->CYCCNT = 0;
+}
+
+
+static uint32_t dwt_ms_since(uint32_t start)
+{
+    uint32_t cycles_per_ms = SystemCoreClock / 1000U;
+
+    return (DWT->CYCCNT - start) / cycles_per_ms;
+}
+
+
+void wc_ui_init(void)
+{
+    dwt_init();
+    epd_mono_init();
+    epd_mono_prepare_partial();
+
+    NRF_LOG_INFO("UI: EPD ready.");
+}
+
+
+void wc_ui_render(const wc_app_t * app)
+{
+    epd_mono_clear(EPD_MONO_WHITE);
+
+    draw_header(app);
+
+    if (app->complete)
+    {
+        draw_completion(app);
+    }
+    else
+    {
+        draw_word(app);
+        draw_meaning(app);
+    }
+
+    draw_footer(app);
+
+    uint32_t start = DWT->CYCCNT;
+    epd_mono_show_partial();
+    uint32_t elapsed = dwt_ms_since(start);
+
+    NRF_LOG_INFO("UI: %s word %u/%u reveal=%u result=%d",
+                 (app->mode == WC_MODE_STUDY) ? "STUDY" : "BROWSE",
+                 (unsigned)(app->index + 1U),
+                 (unsigned)app->book->count,
+                 (unsigned)app->revealed,
+                 (int)app->result);
+    NRF_LOG_INFO("UI: complete=%u, %u ms",
+                 (unsigned)app->complete,
+                 (unsigned)elapsed);
+}

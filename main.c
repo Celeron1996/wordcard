@@ -32,7 +32,11 @@
 #include "nrf_log_ctrl.h"
 #include "nrf_log_default_backends.h"
 
-#include "epd_mono.h"
+#include "app_timer.h"
+
+#include "wc_app.h"
+#include "wc_button.h"
+#include "wc_ui.h"
 
 #define APP_BLE_CONN_CFG_TAG    1                                       /**< SoftDevice BLE configuration tag. */
 #define APP_BLE_OBSERVER_PRIO   3                                       /**< BLE event observer priority. */
@@ -174,24 +178,51 @@ int main(void)
     advertising_init();
     advertising_start();
 
-#if EPD_MONO_ENABLE && EPD_MONO_TEST_MODE
-    epd_mono_test_run();
-#elif EPD_MONO_ENABLE && EPD_MONO_DEMO_ENABLE
-    epd_mono_init();
-    epd_mono_clear(EPD_MONO_WHITE);
-    epd_mono_fill_rect(0, 0, EPD_MONO_WIDTH, 2, EPD_MONO_BLACK);
-    epd_mono_fill_rect(0, EPD_MONO_HEIGHT - 2, EPD_MONO_WIDTH, 2, EPD_MONO_BLACK);
-    epd_mono_fill_rect(20, 20, 40, 40, EPD_MONO_BLACK);
-    epd_mono_show_full();
-#endif
+    APP_ERROR_CHECK(app_timer_init());
+
+    wc_app_init();
+    wc_ui_init();
+    wc_button_init();
+
+    NRF_LOG_INFO("WordCard UI ready. BTN1: study/browse gesture, BTN2: mode/reset.");
 
     for (;;)
     {
-        if (NRF_LOG_PROCESS() == false)
+        bool busy = false;
+        wc_button_event_t event;
+
+        while (wc_button_get_event(&event))
+        {
+            busy = true;
+            NRF_LOG_INFO("Button %u gesture %u.",
+                         (unsigned)event.id,
+                         (unsigned)event.gesture);
+
+            if (event.id == WC_BTN_PRIMARY)
+            {
+                wc_app_handle_primary(event.gesture);
+            }
+            else
+            {
+                wc_app_handle_mode(event.gesture);
+            }
+        }
+
+        if (wc_app_take_dirty())
+        {
+            wc_ui_render(wc_app_state());
+            busy = true;
+        }
+
+        if (!busy && (NRF_LOG_PROCESS() == false))
         {
             /* Sleep until the next interrupt. SoftDevice events are handled in
              * interrupt context because NRF_SDH_DISPATCH_MODEL is 0. */
             sd_app_evt_wait();
+        }
+        else
+        {
+            (void)NRF_LOG_PROCESS();
         }
     }
 }
