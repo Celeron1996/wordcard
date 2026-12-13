@@ -8,6 +8,7 @@
 #include "nrf_log.h"
 
 #include "wc_app.h"
+#include "wc_book.h"
 #include "wc_flash.h"
 
 #define WC_BLE_UUID_SERVICE     0x0001U
@@ -15,6 +16,7 @@
 #define WC_BLE_UUID_RSP         0x0003U
 #define WC_BLE_UUID_PROGRESS    0x0004U
 #define WC_BLE_UUID_INFO        0x0005U
+#define WC_BLE_UUID_DATA        0x0006U
 
 #define WC_BLE_MAX_VALUE        20U
 #define WC_BLE_PROGRESS_LEN     10U
@@ -27,6 +29,9 @@
 #define WC_BLE_CMD_ENTER_SCREENSAVER 0x06U
 #define WC_BLE_CMD_GET_SCREENSAVER   0x07U
 #define WC_BLE_CMD_SET_SCREENSAVER   0x08U
+#define WC_BLE_CMD_BEGIN_UPLOAD      0x10U
+#define WC_BLE_CMD_END_UPLOAD        0x11U
+#define WC_BLE_CMD_ABORT_UPLOAD      0x12U
 
 #define WC_BLE_RSP_FLAG         0x80U
 #define WC_BLE_STATUS_OK        0x00U
@@ -45,6 +50,7 @@ static uint16_t m_cmd_handle;
 static uint16_t m_rsp_handle;
 static uint16_t m_progress_handle;
 static uint16_t m_info_handle;
+static uint16_t m_data_handle;
 static uint16_t m_rsp_cccd_handle;
 static uint16_t m_progress_cccd_handle;
 
@@ -203,8 +209,8 @@ static void send_notification(uint16_t handle, const uint8_t * data, uint16_t le
     if ((err != NRF_SUCCESS) && (err != NRF_ERROR_INVALID_STATE) &&
         (err != BLE_ERROR_GATTS_SYS_ATTR_MISSING))
     {
-        NRF_LOG_DEBUG("BLE: notify 0x%02X failed 0x%08X.",
-                      (unsigned)handle, (unsigned)err);
+        NRF_LOG_WARNING("BLE: notify 0x%02X failed 0x%08X.",
+                        (unsigned)handle, (unsigned)err);
     }
 }
 
@@ -311,6 +317,48 @@ static void process_command(void)
             break;
         }
 
+        case WC_BLE_CMD_BEGIN_UPLOAD:
+        {
+            bool ok = false;
+
+            if (m_cmd_len >= 3U)
+            {
+                uint16_t total = (uint16_t)((uint16_t)m_cmd[1] |
+                                            ((uint16_t)m_cmd[2] << 8));
+                ok = wc_book_begin_upload(total);
+            }
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            send_response(response, 2U);
+            break;
+        }
+
+        case WC_BLE_CMD_END_UPLOAD:
+        {
+            bool ok = wc_book_finish_upload();
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            send_response(response, 2U);
+            NRF_LOG_INFO("BLE: upload END response %u.", (unsigned)ok);
+
+            if (ok)
+            {
+                wc_app_adopt_book(wc_book_active());
+            }
+            break;
+        }
+
+        case WC_BLE_CMD_ABORT_UPLOAD:
+        {
+            wc_book_abort_upload();
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_OK;
+            send_response(response, 2U);
+            break;
+        }
+
         default:
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = WC_BLE_STATUS_UNSUPPORTED;
@@ -341,14 +389,17 @@ void wc_ble_init(void)
                                        &m_progress_handle, &m_progress_cccd_handle));
     APP_ERROR_CHECK(add_characteristic(WC_BLE_UUID_INFO, 1, 0, 0,
                                        &m_info_handle, NULL));
+    APP_ERROR_CHECK(add_characteristic(WC_BLE_UUID_DATA, 0, 1, 0,
+                                       &m_data_handle, NULL));
 
     NRF_LOG_INFO("BLE: WordCard service ready (service 0x%04X).",
                  (unsigned)WC_BLE_UUID_SERVICE);
-    NRF_LOG_INFO("BLE: cmd=0x%04X rsp=0x%04X progress=0x%04X info=0x%04X.",
+    NRF_LOG_INFO("BLE: cmd=0x%04X rsp=0x%04X progress=0x%04X info=0x%04X data=0x%04X.",
                  (unsigned)WC_BLE_UUID_CMD,
                  (unsigned)WC_BLE_UUID_RSP,
                  (unsigned)WC_BLE_UUID_PROGRESS,
-                 (unsigned)WC_BLE_UUID_INFO);
+                 (unsigned)WC_BLE_UUID_INFO,
+                 (unsigned)WC_BLE_UUID_DATA);
 }
 
 
@@ -365,6 +416,10 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
             break;
 
         case BLE_GAP_EVT_DISCONNECTED:
+            if (wc_book_upload_active())
+            {
+                wc_book_abort_upload();
+            }
             m_conn_handle = BLE_CONN_HANDLE_INVALID;
             m_rsp_notify = false;
             m_progress_notify = false;
@@ -400,6 +455,19 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
                 memcpy(m_cmd, p_write->data, len);
                 m_cmd_len = len;
                 m_cmd_pending = true;
+            }
+            else if ((p_write->handle == m_data_handle) && (p_write->offset == 0U))
+            {
+                if (!wc_book_upload_active() ||
+                    !wc_book_append_chunk(p_write->data, p_write->len))
+                {
+                    NRF_LOG_ERROR("BLE: upload data rejected.");
+                    wc_book_abort_upload();
+                }
+                else if ((wc_book_upload_received() % 200U) == 0U)
+                {
+                    NRF_LOG_INFO("BOOK: data %u bytes.", (unsigned)wc_book_upload_received());
+                }
             }
             break;
         }

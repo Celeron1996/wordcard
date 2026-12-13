@@ -36,6 +36,7 @@
 
 #include "wc_app.h"
 #include "wc_ble.h"
+#include "wc_book.h"
 #include "wc_button.h"
 #include "wc_flash.h"
 #include "wc_store.h"
@@ -211,6 +212,7 @@ int main(void)
     wc_flash_init();
     NRF_LOG_FLUSH();
     wc_store_init();
+    wc_book_init();
 
     wc_app_init();
     wc_ui_init();

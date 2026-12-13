@@ -422,3 +422,98 @@ bool wc_store_save_settings(bool enabled, uint16_t timeout_s)
                  (unsigned)(((uint64_t)elapsed * 1000U) / APP_TIMER_TICKS(1000)));
     return true;
 }
+
+
+bool wc_store_read_file(const char * name, void * data, uint32_t max_len,
+                        uint32_t * out_len)
+{
+    if (!m_ready || (name == NULL) || (data == NULL) || (max_len == 0U))
+    {
+        return false;
+    }
+
+    lfs_file_t file;
+    int err = lfs_file_open(&m_lfs, &file, name, LFS_O_RDONLY);
+
+    if (err != LFS_ERR_OK)
+    {
+        return false;
+    }
+
+    lfs_ssize_t got = lfs_file_read(&m_lfs, &file, data, max_len);
+    err = lfs_file_close(&m_lfs, &file);
+
+    if ((err != LFS_ERR_OK) || (got < 0))
+    {
+        return false;
+    }
+
+    if (out_len != NULL)
+    {
+        *out_len = (uint32_t)got;
+    }
+
+    return true;
+}
+
+
+bool wc_store_write_file(const char * name, const void * data, uint32_t len)
+{
+    if (!m_ready || (name == NULL) || (data == NULL) || (len == 0U))
+    {
+        return false;
+    }
+
+    lfs_file_t file;
+    int err = lfs_file_open(&m_lfs, &file, name,
+                            LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC);
+
+    if (err != LFS_ERR_OK)
+    {
+        NRF_LOG_ERROR("STORE: open %s failed %d.", name, err);
+        return false;
+    }
+
+    lfs_ssize_t written = lfs_file_write(&m_lfs, &file, data, len);
+    err = lfs_file_close(&m_lfs, &file);
+
+    if ((err != LFS_ERR_OK) || (written != (lfs_ssize_t)len))
+    {
+        NRF_LOG_ERROR("STORE: write %s failed %d (%d).", name, err, (int)written);
+        return false;
+    }
+
+    return true;
+}
+
+
+bool wc_store_rename_file(const char * from, const char * to)
+{
+    if (!m_ready || (from == NULL) || (to == NULL))
+    {
+        return false;
+    }
+
+    int err = lfs_rename(&m_lfs, from, to);
+
+    if (err != LFS_ERR_OK)
+    {
+        (void)lfs_remove(&m_lfs, to);
+        err = lfs_rename(&m_lfs, from, to);
+    }
+
+    return (err == LFS_ERR_OK);
+}
+
+
+bool wc_store_remove_file(const char * name)
+{
+    if (!m_ready || (name == NULL))
+    {
+        return false;
+    }
+
+    int err = lfs_remove(&m_lfs, name);
+
+    return (err == LFS_ERR_OK) || (err == LFS_ERR_NOENT);
+}
