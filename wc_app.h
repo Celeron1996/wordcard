@@ -31,6 +31,10 @@ typedef struct
     wc_result_t           result;
     bool                  complete;
     bool                  dirty;
+    bool                  screensaver;
+    bool                  screensaver_enabled;
+    uint16_t              screensaver_timeout_s;
+    uint16_t              idle_seconds;
     bool                  familiar[WC_MAX_WORDS];
 } wc_app_t;
 
@@ -40,12 +44,16 @@ const wc_app_t * wc_app_state(void);
 bool wc_app_take_dirty(void);
 uint16_t wc_app_familiar_count(const wc_app_t * app);
 
-void wc_app_handle_primary(wc_gesture_t gesture);
-void wc_app_handle_mode(wc_gesture_t gesture);
+void wc_app_handle_button(wc_button_id_t id, wc_gesture_t gesture);
+
+/* Screensaver control. */
+void wc_app_enter_screensaver(void);
+void wc_app_tick_1s(void);
+bool wc_app_set_screensaver_config(bool enabled, uint16_t timeout_s);
+void wc_app_get_screensaver_config(bool * enabled, uint16_t * timeout_s);
 
 /* BLE / remote-control API. */
 bool wc_app_set_familiar(uint16_t index, bool familiar);
-bool wc_app_set_mode(uint8_t mode);
 void wc_app_reset_progress(void);
 uint32_t wc_app_familiar_bitmap(const wc_app_t * app);
 

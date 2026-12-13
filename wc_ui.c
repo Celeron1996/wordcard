@@ -13,7 +13,7 @@
 #define UI_WIDTH        152
 #define UI_HEIGHT       152
 #define UI_HEADER_H     21
-#define UI_FOOTER_Y     132
+#define UI_FOOTER_Y     123
 #define UI_MARGIN       4
 #define UI_BODY_WIDTH   (UI_WIDTH - 2 * UI_MARGIN)
 
@@ -229,7 +229,7 @@ static void draw_meaning(const wc_app_t * app)
 
     hline(32, 119, 76);
 
-    if (app->revealed)
+    if (app->revealed || (app->mode == WC_MODE_BROWSE))
     {
         (void)draw_wrapped(WC_FONT_CN16, WC_FONT_LAT16,
                            82, UI_BODY_WIDTH, 18, 2,
@@ -237,39 +237,42 @@ static void draw_meaning(const wc_app_t * app)
     }
     else
     {
-        text_center(WC_FONT_CN12, WC_FONT_LAT12, 94, "轻触揭晓", EPD_MONO_BLACK);
+        text_center(WC_FONT_CN12, WC_FONT_LAT12, 94, "短按 ✓ 或 × 揭晓", EPD_MONO_BLACK);
     }
 }
 
 
 static void draw_footer(const wc_app_t * app)
 {
-    const char * hint;
+    const char * line1;
+    const char * line2 = "长按✓熟悉  ×3秒切换";
 
     hline(0, UI_WIDTH - 1, UI_FOOTER_Y);
 
     if (app->complete)
     {
-        hint = "长按 重置进度";
+        line1 = "长按✓重置";
+        line2 = "长按×3秒切换";
     }
     else if (app->mode == WC_MODE_BROWSE)
     {
-        hint = "短按继续 长按熟悉";
+        line1 = "✓下一词  ×上一词";
     }
     else if (!app->revealed)
     {
-        hint = "短按 认识 双击 不会";
+        line1 = "短按 ✓认识  ×不认识";
     }
     else if (app->result == WC_RESULT_UNKNOWN)
     {
-        hint = "生词 短按继续 长按熟悉";
+        line1 = "生词  短按继续";
     }
     else
     {
-        hint = "认识 短按继续 长按熟悉";
+        line1 = "认识  短按继续";
     }
 
-    text_center(WC_FONT_CN14, WC_FONT_LAT14, 136, hint, EPD_MONO_BLACK);
+    text_center(WC_FONT_CN12, WC_FONT_LAT12, 125, line1, EPD_MONO_BLACK);
+    text_center(WC_FONT_CN12, WC_FONT_LAT12, 140, line2, EPD_MONO_BLACK);
 }
 
 
@@ -283,7 +286,19 @@ static void draw_completion(const wc_app_t * app)
 
     snprintf(stats, sizeof(stats), "%u / %u",
              (unsigned)app->book->count, (unsigned)app->book->count);
-    text_center(WC_FONT_LAT24, WC_FONT_LAT24, 96, stats, EPD_MONO_BLACK);
+    text_center(WC_FONT_LAT24, WC_FONT_LAT24, 90, stats, EPD_MONO_BLACK);
+}
+
+
+static void draw_screensaver(void)
+{
+    fill_rect(0, 0, UI_WIDTH, 3, EPD_MONO_BLACK);
+    fill_rect(0, UI_HEIGHT - 3, UI_WIDTH, 3, EPD_MONO_BLACK);
+
+    text_center(WC_FONT_LAT24, WC_FONT_LAT24, 44, "WordCard", EPD_MONO_BLACK);
+    text_center(WC_FONT_CN16, WC_FONT_CN16, 82, "休息一下", EPD_MONO_BLACK);
+    hline(48, 103, 108);
+    text_center(WC_FONT_CN12, WC_FONT_LAT12, 132, "按任意键唤醒", EPD_MONO_BLACK);
 }
 
 
@@ -317,26 +332,34 @@ void wc_ui_render(const wc_app_t * app)
 {
     epd_mono_clear(EPD_MONO_WHITE);
 
-    draw_header(app);
-
-    if (app->complete)
+    if (app->screensaver)
     {
-        draw_completion(app);
+        draw_screensaver();
     }
     else
     {
-        draw_word(app);
-        draw_meaning(app);
-    }
+        draw_header(app);
 
-    draw_footer(app);
+        if (app->complete)
+        {
+            draw_completion(app);
+        }
+        else
+        {
+            draw_word(app);
+            draw_meaning(app);
+        }
+
+        draw_footer(app);
+    }
 
     uint32_t start = DWT->CYCCNT;
     epd_mono_show_partial();
     uint32_t elapsed = dwt_ms_since(start);
 
     NRF_LOG_INFO("UI: %s word %u/%u reveal=%u result=%d",
-                 (app->mode == WC_MODE_STUDY) ? "STUDY" : "BROWSE",
+                 app->screensaver ? "SCREENSAVER" :
+                 ((app->mode == WC_MODE_STUDY) ? "STUDY" : "BROWSE"),
                  (unsigned)(app->index + 1U),
                  (unsigned)app->book->count,
                  (unsigned)app->revealed,

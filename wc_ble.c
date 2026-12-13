@@ -17,14 +17,16 @@
 #define WC_BLE_UUID_INFO        0x0005U
 
 #define WC_BLE_MAX_VALUE        20U
-#define WC_BLE_PROGRESS_LEN     9U
+#define WC_BLE_PROGRESS_LEN     10U
 #define WC_BLE_INFO_LEN         7U
 
 #define WC_BLE_CMD_GET_INFO     0x01U
 #define WC_BLE_CMD_GET_PROGRESS 0x02U
 #define WC_BLE_CMD_SET_FAMILIAR 0x03U
 #define WC_BLE_CMD_RESET        0x04U
-#define WC_BLE_CMD_SET_MODE     0x05U
+#define WC_BLE_CMD_ENTER_SCREENSAVER 0x06U
+#define WC_BLE_CMD_GET_SCREENSAVER   0x07U
+#define WC_BLE_CMD_SET_SCREENSAVER   0x08U
 
 #define WC_BLE_RSP_FLAG         0x80U
 #define WC_BLE_STATUS_OK        0x00U
@@ -131,6 +133,8 @@ static uint16_t make_progress(uint8_t * buffer)
     buffer[6] = (uint8_t)(bitmap >> 8);
     buffer[7] = (uint8_t)(bitmap >> 16);
     buffer[8] = (uint8_t)(bitmap >> 24);
+    buffer[9] = (uint8_t)((app->screensaver ? 1U : 0U) |
+                          (app->screensaver_enabled ? 2U : 0U));
 
     return WC_BLE_PROGRESS_LEN;
 }
@@ -266,9 +270,40 @@ static void process_command(void)
             break;
         }
 
-        case WC_BLE_CMD_SET_MODE:
+        case WC_BLE_CMD_ENTER_SCREENSAVER:
         {
-            bool ok = (m_cmd_len >= 2U) && wc_app_set_mode(m_cmd[1]);
+            wc_app_enter_screensaver();
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_OK;
+            send_response(response, 2U);
+            break;
+        }
+
+        case WC_BLE_CMD_GET_SCREENSAVER:
+        {
+            bool enabled = false;
+            uint16_t timeout_s = 0;
+            wc_app_get_screensaver_config(&enabled, &timeout_s);
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_OK;
+            response[2] = enabled ? 1U : 0U;
+            response[3] = (uint8_t)timeout_s;
+            response[4] = (uint8_t)(timeout_s >> 8);
+            send_response(response, 5U);
+            break;
+        }
+
+        case WC_BLE_CMD_SET_SCREENSAVER:
+        {
+            bool ok = false;
+
+            if (m_cmd_len >= 4U)
+            {
+                uint16_t timeout_s = (uint16_t)((uint16_t)m_cmd[2] |
+                                                ((uint16_t)m_cmd[3] << 8));
+                ok = wc_app_set_screensaver_config(m_cmd[1] != 0U, timeout_s);
+            }
 
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;

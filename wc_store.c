@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "app_timer.h"
 #include "lfs.h"
 #include "nrf_log.h"
 #include "nrf_log_ctrl.h"
@@ -22,6 +23,9 @@
 #define WC_STORE_RECORD_SIZE    (4U + 2U + 2U + 2U + 1U + 1U + WC_STORE_MAX_WORDS)
 #define WC_STORE_FILE           "progress.bin"
 #define WC_STORE_TMP_FILE       "progress.tmp"
+#define WC_STORE_SETTINGS_FILE  "settings.bin"
+#define WC_STORE_SETTINGS_TMP   "settings.tmp"
+#define WC_STORE_SETTINGS_SIZE  7U
 
 static lfs_t m_lfs;
 static bool m_ready;
@@ -74,8 +78,8 @@ static const struct lfs_config m_cfg =
     .erase = flash_erase,
     .sync  = flash_sync,
 
-    .read_size      = 16,
-    .prog_size      = 16,
+    .read_size      = 256,
+    .prog_size      = 256,
     .block_size     = WC_STORE_BLOCK_SIZE,
     .block_count    = 0, /* filled in wc_store_init */
     .cache_size     = WC_STORE_CACHE_SIZE,
@@ -266,6 +270,7 @@ bool wc_store_save(const bool * familiar,
         return false;
     }
 
+    uint32_t started = app_timer_cnt_get();
     uint8_t record[WC_STORE_RECORD_SIZE];
     make_record(record, familiar, count, index, mode);
 
@@ -304,5 +309,116 @@ bool wc_store_save(const bool * familiar,
 
     NRF_LOG_INFO("STORE: saved progress (%u/%u, mode %u).",
                  (unsigned)(index + 1U), (unsigned)count, (unsigned)mode);
+    uint32_t elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), started);
+    NRF_LOG_INFO("STORE: progress save %u ms.",
+                 (unsigned)(((uint64_t)elapsed * 1000U) / APP_TIMER_TICKS(1000)));
+    return true;
+}
+
+
+static bool read_file_exact(const char * name, uint8_t * data, uint16_t length)
+{
+    lfs_file_t file;
+    int err = lfs_file_open(&m_lfs, &file, name, LFS_O_RDONLY);
+
+    if (err != LFS_ERR_OK)
+    {
+        return false;
+    }
+
+    lfs_ssize_t got = lfs_file_read(&m_lfs, &file, data, length);
+    err = lfs_file_close(&m_lfs, &file);
+
+    return (err == LFS_ERR_OK) && (got == (lfs_ssize_t)length);
+}
+
+
+bool wc_store_load_settings(bool * enabled, uint16_t * timeout_s)
+{
+    if (!m_ready || (enabled == NULL) || (timeout_s == NULL))
+    {
+        return false;
+    }
+
+    uint8_t record[WC_STORE_SETTINGS_SIZE];
+
+    if (!read_file_exact(WC_STORE_SETTINGS_FILE, record, sizeof(record)) &&
+        !read_file_exact(WC_STORE_SETTINGS_TMP, record, sizeof(record)))
+    {
+        return false;
+    }
+
+    if ((record[0] != 'W') || (record[1] != 'C') ||
+        (record[2] != 'S') || (record[3] != '1'))
+    {
+        return false;
+    }
+
+    uint16_t timeout = get_u16(&record[5]);
+
+    if ((record[4] > 1U) || (timeout < 10U) || (timeout > 86400U))
+    {
+        return false;
+    }
+
+    *enabled = (record[4] != 0U);
+    *timeout_s = timeout;
+    return true;
+}
+
+
+bool wc_store_save_settings(bool enabled, uint16_t timeout_s)
+{
+    if (!m_ready || (timeout_s < 10U) || (timeout_s > 86400U))
+    {
+        return false;
+    }
+
+    uint32_t started = app_timer_cnt_get();
+    uint8_t record[WC_STORE_SETTINGS_SIZE];
+    record[0] = 'W';
+    record[1] = 'C';
+    record[2] = 'S';
+    record[3] = '1';
+    record[4] = enabled ? 1U : 0U;
+    put_u16(&record[5], timeout_s);
+
+    lfs_file_t file;
+    int err = lfs_file_open(&m_lfs, &file, WC_STORE_SETTINGS_TMP,
+                            LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC);
+
+    if (err != LFS_ERR_OK)
+    {
+        NRF_LOG_ERROR("STORE: open settings failed %d.", err);
+        return false;
+    }
+
+    lfs_ssize_t written = lfs_file_write(&m_lfs, &file, record, sizeof(record));
+    err = lfs_file_close(&m_lfs, &file);
+
+    if ((err != LFS_ERR_OK) || (written != (lfs_ssize_t)sizeof(record)))
+    {
+        NRF_LOG_ERROR("STORE: settings write failed %d.", err);
+        return false;
+    }
+
+    err = lfs_rename(&m_lfs, WC_STORE_SETTINGS_TMP, WC_STORE_SETTINGS_FILE);
+    if (err != LFS_ERR_OK)
+    {
+        (void)lfs_remove(&m_lfs, WC_STORE_SETTINGS_FILE);
+        err = lfs_rename(&m_lfs, WC_STORE_SETTINGS_TMP, WC_STORE_SETTINGS_FILE);
+    }
+
+    if (err != LFS_ERR_OK)
+    {
+        NRF_LOG_ERROR("STORE: settings rename failed %d.", err);
+        return false;
+    }
+
+    NRF_LOG_INFO("STORE: saved screensaver enabled=%u timeout=%us.",
+                 (unsigned)enabled, (unsigned)timeout_s);
+    uint32_t elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), started);
+    NRF_LOG_INFO("STORE: settings save %u ms.",
+                 (unsigned)(((uint64_t)elapsed * 1000U) / APP_TIMER_TICKS(1000)));
     return true;
 }

@@ -24,4 +24,7 @@ bool wc_store_save(const bool * familiar,
                    uint16_t index,
                    uint8_t mode);
 
+bool wc_store_load_settings(bool * enabled, uint16_t * timeout_s);
+bool wc_store_save_settings(bool enabled, uint16_t timeout_s);
+
 #endif /* WC_STORE_H */
