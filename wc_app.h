@@ -43,6 +43,12 @@ uint16_t wc_app_familiar_count(const wc_app_t * app);
 void wc_app_handle_primary(wc_gesture_t gesture);
 void wc_app_handle_mode(wc_gesture_t gesture);
 
+/* BLE / remote-control API. */
+bool wc_app_set_familiar(uint16_t index, bool familiar);
+bool wc_app_set_mode(uint8_t mode);
+void wc_app_reset_progress(void);
+uint32_t wc_app_familiar_bitmap(const wc_app_t * app);
+
 const char * wc_app_mode_name(wc_mode_t mode);
 
 #endif /* WC_APP_H */

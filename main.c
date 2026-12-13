@@ -35,6 +35,7 @@
 #include "app_timer.h"
 
 #include "wc_app.h"
+#include "wc_ble.h"
 #include "wc_button.h"
 #include "wc_flash.h"
 #include "wc_store.h"
@@ -73,9 +74,22 @@ static void log_init(void)
 static void ble_evt_handler(ble_evt_t const * p_ble_evt, void * p_context)
 {
     UNUSED_PARAMETER(p_context);
+    ret_code_t err_code;
+
+    wc_ble_on_ble_evt(p_ble_evt);
 
     switch (p_ble_evt->header.evt_id)
     {
+        case BLE_GAP_EVT_PHY_UPDATE_REQUEST:
+        {
+            ble_gap_phys_t const phys =
+            {
+                .rx_phys = BLE_GAP_PHY_AUTO,
+                .tx_phys = BLE_GAP_PHY_AUTO,
+            };
+            err_code = sd_ble_gap_phy_update(p_ble_evt->evt.gap_evt.conn_handle, &phys);
+            APP_ERROR_CHECK(err_code);
+        } break;
         case BLE_GAP_EVT_CONNECTED:
             nrf_gpio_pin_set(LED_STATUS); /* LED off: a central is connected. */
             NRF_LOG_INFO("Central connected, conn_handle %u.",
@@ -177,8 +191,7 @@ int main(void)
 
     ble_stack_init();
     gap_params_init();
-    advertising_init();
-    advertising_start();
+    wc_ble_init();
 
     APP_ERROR_CHECK(app_timer_init());
 
@@ -190,12 +203,17 @@ int main(void)
     wc_ui_init();
     wc_button_init();
 
+    advertising_init();
+    advertising_start();
+
     NRF_LOG_INFO("WordCard UI ready. BTN1: study/browse gesture, BTN2: mode/reset.");
 
     for (;;)
     {
         bool busy = false;
         wc_button_event_t event;
+
+        wc_ble_process();
 
         while (wc_button_get_event(&event))
         {
@@ -217,6 +235,7 @@ int main(void)
         if (wc_app_take_dirty())
         {
             wc_ui_render(wc_app_state());
+            wc_ble_notify_progress();
             busy = true;
         }
 

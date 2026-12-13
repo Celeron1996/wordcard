@@ -85,6 +85,31 @@ static void save_progress(void)
 }
 
 
+static void refresh_navigation(void)
+{
+    int16_t first = first_unfamiliar();
+
+    if (first < 0)
+    {
+        m_app.complete = true;
+    }
+    else
+    {
+        m_app.complete = false;
+
+        if ((m_app.index >= m_app.book->count) ||
+            m_app.familiar[m_app.index])
+        {
+            m_app.index = (uint16_t)first;
+        }
+    }
+
+    m_app.revealed = false;
+    m_app.result = WC_RESULT_NONE;
+    m_app.dirty = true;
+}
+
+
 static void begin_word(uint16_t index)
 {
     m_app.index = index;
@@ -135,7 +160,7 @@ static void mark_familiar(void)
 }
 
 
-static void reset_progress(void)
+void wc_app_reset_progress(void)
 {
     memset(m_app.familiar, 0, sizeof(m_app.familiar));
     m_app.complete = false;
@@ -256,13 +281,83 @@ uint16_t wc_app_familiar_count(const wc_app_t * app)
 }
 
 
+uint32_t wc_app_familiar_bitmap(const wc_app_t * app)
+{
+    uint32_t bitmap = 0;
+
+    for (uint16_t i = 0; (i < app->book->count) && (i < 32U); i++)
+    {
+        if (app->familiar[i])
+        {
+            bitmap |= (uint32_t)1U << i;
+        }
+    }
+
+    return bitmap;
+}
+
+
+bool wc_app_set_familiar(uint16_t index, bool familiar)
+{
+    if ((index >= m_app.book->count) || (index >= WC_MAX_WORDS))
+    {
+        return false;
+    }
+
+    if (m_app.familiar[index] == familiar)
+    {
+        return true;
+    }
+
+    m_app.familiar[index] = familiar;
+
+    if (familiar && (index == m_app.index))
+    {
+        advance(1);
+    }
+    else
+    {
+        refresh_navigation();
+    }
+
+    save_progress();
+    NRF_LOG_INFO("BLE familiar: word %u -> %u (%u/%u).",
+                 (unsigned)(index + 1U),
+                 (unsigned)familiar,
+                 (unsigned)wc_app_familiar_count(&m_app),
+                 (unsigned)m_app.book->count);
+    return true;
+}
+
+
+bool wc_app_set_mode(uint8_t mode)
+{
+    if (mode > 1U)
+    {
+        return false;
+    }
+
+    if ((uint8_t)m_app.mode == mode)
+    {
+        return true;
+    }
+
+    m_app.mode = (mode == 0U) ? WC_MODE_STUDY : WC_MODE_BROWSE;
+    refresh_navigation();
+    save_progress();
+
+    NRF_LOG_INFO("BLE mode -> %s.", wc_app_mode_name(m_app.mode));
+    return true;
+}
+
+
 void wc_app_handle_primary(wc_gesture_t gesture)
 {
     if (m_app.complete)
     {
         if (gesture == WC_GESTURE_LONG)
         {
-            reset_progress();
+            wc_app_reset_progress();
         }
         return;
     }
@@ -346,7 +441,7 @@ void wc_app_handle_mode(wc_gesture_t gesture)
     }
     else if (gesture == WC_GESTURE_LONG)
     {
-        reset_progress();
+        wc_app_reset_progress();
     }
 }
 

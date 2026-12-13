@@ -330,6 +330,37 @@ epd_sleep();                // 深度睡眠
 - LittleFS 的 `LFS_DEBUG/WARN/ERROR/ASSERT` 已在工程里关闭；ARMCC 默认会把这些
   输出走到 semihosting `printf`，没有调试器时会直接 HardFault
 
+## BLE 自定义服务
+
+设备名仍为 `WordCard`，自定义服务 UUID：
+
+`41430001-6F57-2E9B-4F1A-7C3B00005D9E`
+
+| 特征 | UUID | 属性 | 用途 |
+|---|---|---|---|
+| Command | `41430002-...` | Write | 接收命令 |
+| Response | `41430003-...` | Notify | 命令响应 |
+| Progress | `41430004-...` | Read/Notify | 进度、熟悉位图 |
+| Info | `41430005-...` | Read | 设备/词书摘要 |
+
+命令格式（写入 Command）：
+
+| 命令 | 参数 | 响应 |
+|---|---|---|
+| `01` GET_INFO | 无 | `81 00` + Info |
+| `02` GET_PROGRESS | 无 | `82 00` + Progress |
+| `03` SET_FAMILIAR | 词序号低/高、0/1 | `83 00` 或 `83 01` |
+| `04` RESET_PROGRESS | 无 | `84 00` |
+| `05` SET_MODE | 0=背单词，1=刷词 | `85 00` 或 `85 01` |
+
+Progress 负载 9 字节：词数低/高、当前序号低/高、模式、熟悉位图 4 字节。
+Info 负载 7 字节：协议版本、词数、当前序号+1、模式、熟悉数、Flash KB 高/低。
+
+使用前先订阅 Response 和 Progress 的通知。手机 nRF Connect 已验证服务发现、
+Progress 通知和 GET_INFO；Windows BLE 客户端在服务发现阶段会超时，测试以手机为准。
+nRF Connect 约 40 秒出现的 `GATT CONN LMP TIMEOUT` 仍需继续观察，固件已补 PHY
+Update 请求处理。
+
 ## J-Link 驱动问题
 
 如果 Keil 报错：
@@ -370,12 +401,14 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 当前词卡 UI + LittleFS 固件：Code = 36,448 B，RO-data = 29,680 B，
-  RW-data = 284 B，ZI-data = 17,876 B
+- 当前词卡 UI + LittleFS + BLE 固件：Code = 38,288 B，RO-data = 29,680 B，
+  RW-data = 324 B，ZI-data = 17,892 B
 - 黑白屏驱动实测：全刷 1935 ms，局部刷新 446 ms；左右镜像已通过
   `EPD_MONO_MIRROR_X` 修正
 - 词卡 UI 已在实屏验证：模式/进度、英文、音标、中文释义和底部提示显示正常
 - 短按、双击、长按、BUTTON2 模式切换和重置均已在实屏验证；刷词模式会正确跳过已熟悉词
 - W25Q16 2 MB 识别正常，LittleFS 首次格式化及后续挂载正常
 - 掉电恢复已验证：标记 2 个词后复位，恢复为 `familiar 2/8, word 3, mode STUDY`
+- BLE 自定义服务和 4 个特征已在手机 nRF Connect 中发现；Progress 通知和
+  GET_INFO 响应正确
 - 旧六色屏实测：全刷约 27.7 秒，局部刷新无效（与全刷同时间），已停用
