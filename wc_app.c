@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "nrf_log.h"
+#include "wc_store.h"
 
 static wc_app_t m_app;
 
@@ -69,6 +70,21 @@ static int16_t first_unfamiliar(void)
 }
 
 
+static void save_progress(void)
+{
+    if (!wc_store_ready())
+    {
+        return;
+    }
+
+    if (!wc_store_save(m_app.familiar, m_app.book->count,
+                       m_app.index, (uint8_t)m_app.mode))
+    {
+        NRF_LOG_WARNING("STORE: progress save failed.");
+    }
+}
+
+
 static void begin_word(uint16_t index)
 {
     m_app.index = index;
@@ -115,6 +131,7 @@ static void mark_familiar(void)
                  (unsigned)m_app.book->count);
 
     advance(1);
+    save_progress();
 }
 
 
@@ -124,6 +141,7 @@ static void reset_progress(void)
     m_app.complete = false;
     begin_word(0);
     NRF_LOG_INFO("Wordbook progress reset.");
+    save_progress();
 }
 
 
@@ -150,6 +168,7 @@ static void toggle_mode(void)
                  wc_app_mode_name(m_app.mode),
                  (unsigned)(m_app.index + 1U),
                  (unsigned)m_app.book->count);
+    save_progress();
 }
 
 
@@ -163,6 +182,46 @@ void wc_app_init(void)
     m_app.result = WC_RESULT_NONE;
     m_app.complete = (m_app.book->count == 0U);
     m_app.dirty = true;
+
+    bool familiar[WC_MAX_WORDS];
+    uint16_t stored_count = 0;
+    uint16_t stored_index = 0;
+    uint8_t  stored_mode = 0;
+
+    if (wc_store_load(familiar, WC_MAX_WORDS, &stored_count,
+                      &stored_index, &stored_mode) &&
+        (stored_count == m_app.book->count))
+    {
+        memcpy(m_app.familiar, familiar, sizeof(m_app.familiar));
+        m_app.mode = (stored_mode == 0U) ? WC_MODE_STUDY : WC_MODE_BROWSE;
+        m_app.index = stored_index;
+
+        int16_t first = first_unfamiliar();
+
+        if (first < 0)
+        {
+            m_app.complete = true;
+            m_app.index = 0;
+        }
+        else
+        {
+            m_app.complete = false;
+            if (m_app.familiar[m_app.index])
+            {
+                m_app.index = (uint16_t)first;
+            }
+        }
+
+        NRF_LOG_INFO("STORE: restored familiar %u/%u, word %u, mode %s.",
+                     (unsigned)wc_app_familiar_count(&m_app),
+                     (unsigned)m_app.book->count,
+                     (unsigned)(m_app.index + 1U),
+                     wc_app_mode_name(m_app.mode));
+    }
+    else
+    {
+        NRF_LOG_INFO("STORE: no saved progress, starting fresh.");
+    }
 }
 
 
