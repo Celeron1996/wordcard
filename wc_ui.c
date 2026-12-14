@@ -359,7 +359,7 @@ void wc_ui_render(const wc_app_t * app)
 
     uint32_t draw_ms = dwt_ms_since(render_start);
     uint32_t start = DWT->CYCCNT;
-    epd_mono_show_partial();
+    bool full_refresh = epd_mono_show_partial();
     uint32_t elapsed = dwt_ms_since(start);
 
     NRF_LOG_INFO("UI: %s word %u/%u reveal=%u result=%d",
@@ -371,9 +371,10 @@ void wc_ui_render(const wc_app_t * app)
                  (int)app->result);
     uint32_t render_elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), render_ticks);
 
-    NRF_LOG_INFO("UI: complete=%u, draw=%u ms partial=%u ms total=%u ms",
+    NRF_LOG_INFO("UI: complete=%u, draw=%u ms %s=%u ms total=%u ms",
                  (unsigned)app->complete,
                  (unsigned)draw_ms,
+                 full_refresh ? "full" : "partial",
                  (unsigned)elapsed,
                  (unsigned)(((uint64_t)render_elapsed * 1000U) / APP_TIMER_TICKS(1000)));
 }

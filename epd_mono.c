@@ -29,6 +29,7 @@
 static nrfx_spim_t m_spim = NRFX_SPIM_INSTANCE(EPD_MONO_SPIM_INSTANCE);
 static uint8_t m_fb[EPD_MONO_FRAME_BYTES];
 static uint8_t m_fill[64];
+static uint32_t m_partial_updates;
 
 
 static bool epd_mono_wait_busy(uint32_t timeout_ms)
@@ -339,6 +340,7 @@ void epd_mono_show_full(void)
 {
     epd_mono_write_frame();
     epd_mono_update_full();
+    m_partial_updates = 0U;
     NRF_LOG_INFO("MONO EPD full refresh done.");
 }
 
@@ -367,15 +369,29 @@ void epd_mono_prepare_partial(void)
     epd_mono_display_clear();
     epd_mono_update_fast();
     epd_mono_clear_r26h();
+    m_partial_updates = 0U;
     NRF_LOG_INFO("MONO EPD partial mode ready.");
 }
 
 
-void epd_mono_show_partial(void)
+bool epd_mono_show_partial(void)
 {
+    if (m_partial_updates >= EPD_MONO_FULL_REFRESH_PARTIALS)
+    {
+        epd_mono_write_frame();
+        epd_mono_update_full();
+        m_partial_updates = 0U;
+        NRF_LOG_INFO("MONO EPD full refresh done (anti-ghost).");
+        return true;
+    }
+
     epd_mono_write_frame();
     epd_mono_update_partial();
-    NRF_LOG_INFO("MONO EPD partial refresh done.");
+    m_partial_updates++;
+    NRF_LOG_INFO("MONO EPD partial refresh done (%u/%u).",
+                 (unsigned)m_partial_updates,
+                 (unsigned)EPD_MONO_FULL_REFRESH_PARTIALS);
+    return false;
 }
 
 

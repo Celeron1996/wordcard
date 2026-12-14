@@ -366,6 +366,7 @@ epd_sleep();                // 深度睡眠
 | `12` ABORT_UPLOAD | 无 | `92 00` |
 | `13` LIST_BOOKS | 无 | `93 00` + mask + wc0..wc3（各槽词数） |
 | `15` DELETE_BOOK | slot | `95 00` 或 `95 01` |
+| `16` GET_BOOK_TITLE | slot、offset | `96 00` + 总长度 + offset + 最多 16 字节标题分片；无该槽返回 `96 01` |
 
 `05`（APP 切换模式）已移除，模式改由设备端长按 × 3 秒切换。
 `7F` 为测试调试命令（无响应，仅在固件日志打印 `DBG:` 行，供 ESP32 测试主机使用）。
@@ -383,14 +384,19 @@ epd_sleep();                // 深度睡眠
 
 ```text
 4B  magic "WCB1"
-2B  version = 1
+2B  version = 1 或 2
 2B  word_count
 2B  glyph_count
 2B  reserved
+    [仅 version 2] title\0                      UTF-8，固件最多保存 48 字节
     word_count × (word\0 phonetic\0 meaning\0)   UTF-8
     glyph_count × (u32 codepoint, u8 w, u8 h, u8 advance, u8 reserved,
                    bitmap rows, MSB-first, padded to byte)
 ```
+
+version 1 旧格式继续兼容（无标题）；version 2 增加词书标题。合并后的内部词包仍使用
+version 1。`GET_BOOK_TITLE` 返回标题分片，APP 按 offset 依次请求并拼接 UTF-8 标题。
+墨水屏每 10 次局部刷新自动执行一次全刷（约 1.9 秒）以清除残影，之后继续局部刷新。
 
 当前限制：最多 32 个词、256 个 16×16 中文字形、包大小 16 KB。APP 需为释义中
 出现的汉字生成 16×16 点阵；英文/音标仍使用固件内置 Latin 字体。
@@ -444,8 +450,11 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 当前词卡 UI + LittleFS + BLE 固件：Code = 45,876 B，RO-data = 32,732 B，
-  RW-data = 380 B，ZI-data = 42,740 B（应用 RAM 起点 0x20002548）
+- 当前词卡 UI + LittleFS + BLE 固件：Code = 46,816 B，RO-data = 32,736 B，
+  RW-data = 388 B，ZI-data = 42,932 B（应用 RAM 起点 0x20002548）
+- 墨水屏防残影已验证：每 10 次局部刷新自动全刷一次（1936 ms），计数归零后局部刷新正常
+- WCB 版本 2 标题与 `GET_BOOK_TITLE` 分片查询已验证：1227 字节带标题词书上传成功，
+  33 字节标题按 16+16+1 三片返回
 - 黑白屏驱动实测：全刷 1935 ms，局部刷新 446 ms；左右镜像已通过
   `EPD_MONO_MIRROR_X` 修正
 - 双按键交互已在实屏验证：短按 ✓/×、长按 ✓ 标熟、长按 × 3 秒切模式、

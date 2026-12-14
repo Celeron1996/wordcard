@@ -36,6 +36,7 @@
 #define WC_BLE_CMD_ABORT_UPLOAD      0x12U
 #define WC_BLE_CMD_LIST_BOOKS        0x13U
 #define WC_BLE_CMD_DELETE_BOOK       0x15U
+#define WC_BLE_CMD_GET_BOOK_TITLE    0x16U
 #define WC_BLE_CMD_DEBUG             0x7FU
 
 #define WC_BLE_RSP_FLAG         0x80U
@@ -407,6 +408,48 @@ static void process_command(void)
             {
                 wc_app_adopt_book(wc_book_active());
             }
+            break;
+        }
+
+        case WC_BLE_CMD_GET_BOOK_TITLE:
+        {
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_INVALID;
+            uint16_t rsp_len = 2U;
+
+            if ((m_cmd_len >= 3U) && (m_cmd[1] < WC_BOOK_SLOT_COUNT))
+            {
+                uint8_t mask = 0;
+                wc_book_list(&mask, NULL);
+
+                if ((mask & (1U << m_cmd[1])) != 0U)
+                {
+                    char title[WC_BOOK_TITLE_MAX + 1U];
+                    uint16_t title_len = wc_book_copy_title(
+                        m_cmd[1], title, (uint16_t)sizeof(title));
+                    uint8_t offset = m_cmd[2];
+                    uint16_t chunk_len = 0U;
+
+                    if (offset < title_len)
+                    {
+                        chunk_len = (uint16_t)(title_len - offset);
+
+                        if (chunk_len > (WC_BLE_MAX_VALUE - 4U))
+                        {
+                            chunk_len = (uint16_t)(WC_BLE_MAX_VALUE - 4U);
+                        }
+
+                        memcpy(&response[4], &title[offset], chunk_len);
+                    }
+
+                    response[1] = WC_BLE_STATUS_OK;
+                    response[2] = (uint8_t)title_len;
+                    response[3] = offset;
+                    rsp_len = (uint16_t)(4U + chunk_len);
+                }
+            }
+
+            send_response(response, rsp_len);
             break;
         }
 

@@ -39,6 +39,9 @@
 #define EPD_MONO_HEIGHT         152
 #define EPD_MONO_FRAME_BYTES    (EPD_MONO_WIDTH * EPD_MONO_HEIGHT / 8)
 
+/* Force a full refresh after this many partial refreshes to clear ghosting. */
+#define EPD_MONO_FULL_REFRESH_PARTIALS  10U
+
 typedef enum
 {
     EPD_MONO_BLACK = 0,
@@ -55,7 +58,8 @@ void epd_mono_show_full(void);
 void epd_mono_show_fast1(void);
 void epd_mono_show_fast2(void);
 void epd_mono_prepare_partial(void);
-void epd_mono_show_partial(void);
+/* Returns true when the anti-ghosting full refresh was performed. */
+bool epd_mono_show_partial(void);
 void epd_mono_sleep(void);
 
 #if EPD_MONO_TEST_MODE

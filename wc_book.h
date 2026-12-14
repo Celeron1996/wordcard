@@ -13,6 +13,7 @@
 #define WC_BOOK_MAX_TOTAL_WORDS     128U
 #define WC_BOOK_MAX_TOTAL_GLYPHS    512U
 #define WC_BOOK_SLOT_COUNT          4U
+#define WC_BOOK_TITLE_MAX           48U
 
 void wc_book_init(void);
 
@@ -28,5 +29,7 @@ uint16_t wc_book_upload_received(void);
 
 bool wc_book_delete(uint8_t slot);
 void wc_book_list(uint8_t * mask, uint8_t * word_counts);
+/* Copies the slot title (UTF-8, truncated at a character boundary). */
+uint16_t wc_book_copy_title(uint8_t slot, char * out, uint16_t out_size);
 
 #endif /* WC_BOOK_H */
