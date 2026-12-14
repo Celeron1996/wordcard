@@ -4,7 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define WC_STORE_MAX_WORDS 32
+#include "lfs.h"
+
+#define WC_STORE_MAX_WORDS 128
 
 /** Mount the LittleFS filesystem (formatting it on first use). */
 bool wc_store_init(void);
@@ -32,5 +34,11 @@ bool wc_store_read_file(const char * name, void * data, uint32_t max_len,
 bool wc_store_write_file(const char * name, const void * data, uint32_t len);
 bool wc_store_rename_file(const char * from, const char * to);
 bool wc_store_remove_file(const char * name);
+
+/* Streaming read access for multi-book merging. */
+bool wc_store_file_open_read(const char * name, lfs_file_t * file);
+int32_t wc_store_file_size(lfs_file_t * file);
+int wc_store_file_read(lfs_file_t * file, void * data, uint32_t len);
+int wc_store_file_close(lfs_file_t * file);
 
 #endif /* WC_STORE_H */

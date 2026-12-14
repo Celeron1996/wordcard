@@ -328,6 +328,13 @@ epd_sleep();                // 深度睡眠
 - 为 LittleFS 把堆调到 8 KB、栈调到 4 KB
 - LittleFS 的 `LFS_DEBUG/WARN/ERROR/ASSERT` 已在工程里关闭；ARMCC 默认会把这些
   输出走到 semihosting `printf`，没有调试器时会直接 HardFault
+- **低频时钟注意事项**：实测 W25Q16 的 SPI 读写/擦除会干扰板载 32.768 kHz 外部晶振
+  （LFXO），导致 BLE 连接事件时间基准偏移，Flash 操作后通知延迟可达数百毫秒到数秒，
+  超过 5 秒监督超时还会断连。因此 `config/sdk_config.h` 改用 SoftDevice 内部 RC 低频时钟：
+  `NRF_SDH_CLOCK_LF_SRC 0`、`RC_CTIV 16`、`RC_TEMP_CTIV 2`、`ACCURACY 1`（500 ppm，
+  SoftDevice 每 4 秒自动校准）。改用 LFRC 后，Flash 写入后 BLE 响应延迟稳定在 30 ms 内。
+  若后续改回外部晶振，需要先修正硬件（远离 `P0.02/P0.03` 的 SPI 走线、晶振包地与负载电容等），
+  或改用 `NRF_SDH_CLOCK_LF_SRC 2`（SYNTH，功耗更高）
 
 ## BLE 自定义服务
 
@@ -354,19 +361,24 @@ epd_sleep();                // 深度睡眠
 | `06` ENTER_SCREENSAVER | 无 | `86 00` |
 | `07` GET_SCREENSAVER | 无 | `87 00` + 开启/超时低/高 |
 | `08` SET_SCREENSAVER | 开启、超时低/高 | `88 00` 或 `88 01` |
-| `10` BEGIN_UPLOAD | slot、总长度低/高 | `90 00` 或 `90 01` |
+| `10` BEGIN_UPLOAD | 总长度低/高（固件自动选择空槽） | `90 00` 或 `90 01` |
 | `11` END_UPLOAD | 无 | `91 00` 或 `91 01` |
 | `12` ABORT_UPLOAD | 无 | `92 00` |
-| `13` LIST_BOOKS | 无 | `93 00` + mask + active |
-| `14` SELECT_BOOK | slot | `94 00` 或 `94 01` |
+| `13` LIST_BOOKS | 无 | `93 00` + mask + wc0..wc3（各槽词数） |
 | `15` DELETE_BOOK | slot | `95 00` 或 `95 01` |
 
 `05`（APP 切换模式）已移除，模式改由设备端长按 × 3 秒切换。
+`7F` 为测试调试命令（无响应，仅在固件日志打印 `DBG:` 行，供 ESP32 测试主机使用）。
 
-词书上传流程：`BEGIN_UPLOAD(slot,total)` → 通过 Data 特征发送原始包
-（每次 20 字节，write without response，40 ms 间隔）→ `END_UPLOAD`。
-固件把包保存为 LittleFS `book<slot>.bin`，校验通过后切换词书并重置进度。
-当前有 4 个 slot（0–3），`bookcfg` 保存存在位图和当前 active slot。
+词书下载流程：`BEGIN_UPLOAD(total)` → 固件自动选择空闲 slot（4 个全满返回 `90 01`）
+→ 通过 Data 特征发送原始包（每次 20 字节，write without response，40 ms 间隔）
+→ `END_UPLOAD`。固件把包保存为 LittleFS `book<slot>.bin`，并把所有已存词书按 slot
+顺序合并成一份总词书（背单词 / 刷词共用，不再有 active/select 使能逻辑）。
+合并上限：总词数 128、总字形 512、合并包 16 KB；超出时拒绝上传并保留原词书。
+上传或删除词书后重置学习进度。
+
+删除流程：先 `LIST_BOOKS` 获取 mask 和各槽词数，再 `DELETE_BOOK(slot)`；删除后重建合并词书。
+所有已存词书默认参与学习，如需排除某本词书只能通过 APP 删除。
 包格式 `WCB1`：
 
 ```text
@@ -383,8 +395,8 @@ epd_sleep();                // 深度睡眠
 当前限制：最多 32 个词、256 个 16×16 中文字形、包大小 16 KB。APP 需为释义中
 出现的汉字生成 16×16 点阵；英文/音标仍使用固件内置 Latin 字体。
 
-Progress 负载 10 字节：词数低/高、当前序号低/高、模式、熟悉位图 4 字节、状态字节。
-状态字节 bit0=屏保中，bit1=自动屏保开启。
+Progress 负载 20 字节：词数、当前序号、模式、熟悉位图 16 字节（最多 128 词）、状态字节。
+状态字节 bit0=屏保中，bit1=自动屏保开启。`GET_PROGRESS` 返回 `82 00` 并通过 Progress 通知发送上述 20 字节。
 Info 负载 7 字节：协议版本、词数、当前序号+1、模式、熟悉数、Flash KB 高/低。
 
 使用前先订阅 Response 和 Progress 的通知。手机 nRF Connect 已验证服务发现、
@@ -432,21 +444,21 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 当前词卡 UI + LittleFS + BLE 固件：Code = 43,580 B，RO-data = 32,724 B，
-  RW-data = 380 B，ZI-data = 37,780 B（应用 RAM 起点 0x20002548）
+- 当前词卡 UI + LittleFS + BLE 固件：Code = 45,876 B，RO-data = 32,732 B，
+  RW-data = 380 B，ZI-data = 42,740 B（应用 RAM 起点 0x20002548）
 - 黑白屏驱动实测：全刷 1935 ms，局部刷新 446 ms；左右镜像已通过
   `EPD_MONO_MIRROR_X` 修正
 - 双按键交互已在实屏验证：短按 ✓/×、长按 ✓ 标熟、长按 × 3 秒切模式、
   双键 3 秒进屏保、任意键唤醒
 - 屏保自动超时、APP 立即进屏保、屏保开关/超时配置均已验证；保存耗时约 18–222 ms
 - 刷词模式直接显示中文释义；“下一词/上一词/休息一下”的“一”已按字面居中
-- BLE 词书上传已验证：8 个词、23 个中文字形、1193 字节，保存 65–110 ms；
-  复位后从 LittleFS 恢复 `BOOK: loaded slot N`
-- 多词书 slot 0–3 的上传、选择、删除已验证；删除当前 slot 会自动回退
-- 上传 Data 改为 write without response + 40 ms 间隔后，END 不再出现
-  `status=133` 或 5 秒断连
+- BLE 词书上传已验证：8 个词、23 个中文字形、1193 字节；多本词书上传后自动合并为总词书
+- 多词书 slot 0–3 的上传、列表、删除、满槽拒绝、删除后复用空槽已验证；
+  删除或上传后自动重建合并词书并重置学习进度
+- 切换 LFRC 后，SPI Flash 读写/擦除后的 BLE 通知延迟由数秒降至约 15–50 ms，
+  上传 END、删除响应及进度通知不再断连
 - W25Q16 2 MB 识别正常，LittleFS 首次格式化及后续挂载正常
-- 掉电恢复已验证：进度、屏保设置、slot 位图和 active slot 都能恢复
+- 掉电恢复已验证：进度和屏保设置都能恢复
 - BLE 自定义服务和 5 个特征已在手机 nRF Connect 中发现；Progress 通知、
   GET_INFO、GET/SET_SCREENSAVER、ENTER_SCREENSAVER、上传和 slot 命令正常
 - 旧六色屏实测：全刷约 27.7 秒，局部刷新无效（与全刷同时间），已停用

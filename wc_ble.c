@@ -3,9 +3,11 @@
 #include <string.h>
 
 #include "app_error.h"
+#include "app_timer.h"
 #include "ble_gap.h"
 #include "ble_gatts.h"
 #include "nrf_log.h"
+#include "nrf_sdh_ble.h"
 
 #include "wc_app.h"
 #include "wc_book.h"
@@ -19,7 +21,7 @@
 #define WC_BLE_UUID_DATA        0x0006U
 
 #define WC_BLE_MAX_VALUE        20U
-#define WC_BLE_PROGRESS_LEN     10U
+#define WC_BLE_PROGRESS_LEN     20U
 #define WC_BLE_INFO_LEN         7U
 
 #define WC_BLE_CMD_GET_INFO     0x01U
@@ -33,8 +35,8 @@
 #define WC_BLE_CMD_END_UPLOAD        0x11U
 #define WC_BLE_CMD_ABORT_UPLOAD      0x12U
 #define WC_BLE_CMD_LIST_BOOKS        0x13U
-#define WC_BLE_CMD_SELECT_BOOK       0x14U
 #define WC_BLE_CMD_DELETE_BOOK       0x15U
+#define WC_BLE_CMD_DEBUG             0x7FU
 
 #define WC_BLE_RSP_FLAG         0x80U
 #define WC_BLE_STATUS_OK        0x00U
@@ -66,10 +68,19 @@ static uint8_t  m_cmd[WC_BLE_MAX_VALUE];
 static uint16_t m_cmd_len;
 
 
+static uint32_t uptime_ms(void)
+{
+    uint32_t ticks = app_timer_cnt_get();
+
+    return (uint32_t)(((uint64_t)ticks * 1000U) / APP_TIMER_TICKS(1000));
+}
+
+
 static uint32_t add_characteristic(uint16_t uuid,
                                    uint8_t  props_read,
                                    uint8_t  props_write,
                                    uint8_t  props_notify,
+                                   uint16_t max_len,
                                    uint16_t * p_value_handle,
                                    uint16_t * p_cccd_handle)
 {
@@ -107,7 +118,7 @@ static uint32_t add_characteristic(uint16_t uuid,
     attr.p_uuid = &char_uuid;
     attr.p_attr_md = &attr_md;
     attr.init_len = 0;
-    attr.max_len = WC_BLE_MAX_VALUE;
+    attr.max_len = max_len;
     attr.p_value = NULL;
 
     ble_gatts_char_handles_t handles;
@@ -134,17 +145,11 @@ static uint16_t make_progress(uint8_t * buffer)
     const wc_app_t * app = wc_app_state();
 
     buffer[0] = (uint8_t)app->book->count;
-    buffer[1] = (uint8_t)(app->book->count >> 8);
-    buffer[2] = (uint8_t)app->index;
-    buffer[3] = (uint8_t)(app->index >> 8);
-    buffer[4] = (uint8_t)app->mode;
-    uint32_t bitmap = wc_app_familiar_bitmap(app);
-    buffer[5] = (uint8_t)bitmap;
-    buffer[6] = (uint8_t)(bitmap >> 8);
-    buffer[7] = (uint8_t)(bitmap >> 16);
-    buffer[8] = (uint8_t)(bitmap >> 24);
-    buffer[9] = (uint8_t)((app->screensaver ? 1U : 0U) |
-                          (app->screensaver_enabled ? 2U : 0U));
+    buffer[1] = (uint8_t)app->index;
+    buffer[2] = (uint8_t)app->mode;
+    wc_app_familiar_bitmap(app, &buffer[3], 16U);
+    buffer[19] = (uint8_t)((app->screensaver ? 1U : 0U) |
+                           (app->screensaver_enabled ? 2U : 0U));
 
     return WC_BLE_PROGRESS_LEN;
 }
@@ -210,6 +215,13 @@ static void send_notification(uint16_t handle, const uint8_t * data, uint16_t le
 
     uint32_t err = sd_ble_gatts_hvx(m_conn_handle, &hvx);
 
+    if ((handle == m_rsp_handle) || (handle == m_progress_handle))
+    {
+        NRF_LOG_INFO("BLE: notify 0x%02X len=%u err=0x%08X t=%u.",
+                     (unsigned)handle, (unsigned)len, (unsigned)err,
+                     (unsigned)uptime_ms());
+    }
+
     if ((err != NRF_SUCCESS) && (err != NRF_ERROR_INVALID_STATE) &&
         (err != BLE_ERROR_GATTS_SYS_ATTR_MISSING))
     {
@@ -249,8 +261,8 @@ static void process_command(void)
         {
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = WC_BLE_STATUS_OK;
-            uint16_t progress_len = make_progress(&response[2]);
-            send_response(response, (uint16_t)(progress_len + 2U));
+            send_response(response, 2U);
+            wc_ble_notify_progress();
             break;
         }
 
@@ -325,11 +337,11 @@ static void process_command(void)
         {
             bool ok = false;
 
-            if (m_cmd_len >= 4U)
+            if (m_cmd_len >= 3U)
             {
-                uint16_t total = (uint16_t)((uint16_t)m_cmd[2] |
-                                            ((uint16_t)m_cmd[3] << 8));
-                ok = wc_book_begin_upload(m_cmd[1], total);
+                uint16_t total = (uint16_t)((uint16_t)m_cmd[1] |
+                                            ((uint16_t)m_cmd[2] << 8));
+                ok = wc_book_begin_upload(total);
             }
 
             response[0] = command | WC_BLE_RSP_FLAG;
@@ -340,16 +352,19 @@ static void process_command(void)
 
         case WC_BLE_CMD_END_UPLOAD:
         {
+            NRF_LOG_INFO("BLE: END begin t=%u.", (unsigned)uptime_ms());
             bool ok = wc_book_finish_upload();
 
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
             send_response(response, 2U);
-            NRF_LOG_INFO("BLE: upload END response %u.", (unsigned)ok);
+            NRF_LOG_INFO("BLE: upload END response %u t=%u.",
+                         (unsigned)ok, (unsigned)uptime_ms());
 
             if (ok)
             {
                 wc_app_adopt_book(wc_book_active());
+                NRF_LOG_INFO("BLE: END adopt done t=%u.", (unsigned)uptime_ms());
             }
             break;
         }
@@ -366,51 +381,46 @@ static void process_command(void)
         case WC_BLE_CMD_LIST_BOOKS:
         {
             uint8_t mask = 0;
-            uint8_t active = 0xFF;
-            wc_book_list(&mask, &active);
+            uint8_t counts[WC_BOOK_SLOT_COUNT] = { 0, 0, 0, 0 };
+            wc_book_list(&mask, counts);
 
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = WC_BLE_STATUS_OK;
             response[2] = mask;
-            response[3] = active;
-            send_response(response, 4U);
-            break;
-        }
-
-        case WC_BLE_CMD_SELECT_BOOK:
-        {
-            bool ok = (m_cmd_len >= 2U) && wc_book_select(m_cmd[1]);
-
-            if (ok)
+            for (uint8_t i = 0; i < WC_BOOK_SLOT_COUNT; i++)
             {
-                wc_app_adopt_book(wc_book_active());
+                response[3U + i] = counts[i];
             }
-
-            response[0] = command | WC_BLE_RSP_FLAG;
-            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
-            send_response(response, 2U);
+            send_response(response, (uint16_t)(3U + WC_BOOK_SLOT_COUNT));
             break;
         }
 
         case WC_BLE_CMD_DELETE_BOOK:
         {
-            uint8_t mask_before = 0;
-            uint8_t active_before = 0xFF;
-            uint8_t mask_after = 0;
-            uint8_t active_after = 0xFF;
-            wc_book_list(&mask_before, &active_before);
-
             bool ok = (m_cmd_len >= 2U) && wc_book_delete(m_cmd[1]);
-            wc_book_list(&mask_after, &active_after);
-
-            if (ok && (active_before != active_after))
-            {
-                wc_app_adopt_book(wc_book_active());
-            }
 
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
             send_response(response, 2U);
+
+            if (ok)
+            {
+                wc_app_adopt_book(wc_book_active());
+            }
+            break;
+        }
+
+        case WC_BLE_CMD_DEBUG:
+        {
+            uint8_t tag = (m_cmd_len > 1U) ? m_cmd[1] : 0U;
+            uint8_t a = (m_cmd_len > 2U) ? m_cmd[2] : 0U;
+            uint8_t b = (m_cmd_len > 3U) ? m_cmd[3] : 0U;
+            uint8_t c = (m_cmd_len > 4U) ? m_cmd[4] : 0U;
+
+            NRF_LOG_INFO("DBG: t=%u tag=0x%02X a=%u b=%u c=%u",
+                         (unsigned)uptime_ms(),
+                         (unsigned)tag, (unsigned)a,
+                         (unsigned)b, (unsigned)c);
             break;
         }
 
@@ -437,15 +447,15 @@ void wc_ble_init(void)
     APP_ERROR_CHECK(err);
 
     APP_ERROR_CHECK(add_characteristic(WC_BLE_UUID_CMD, 0, 1, 0,
-                                       &m_cmd_handle, NULL));
+                                       WC_BLE_MAX_VALUE, &m_cmd_handle, NULL));
     APP_ERROR_CHECK(add_characteristic(WC_BLE_UUID_RSP, 0, 0, 1,
-                                       &m_rsp_handle, &m_rsp_cccd_handle));
+                                       WC_BLE_MAX_VALUE, &m_rsp_handle, &m_rsp_cccd_handle));
     APP_ERROR_CHECK(add_characteristic(WC_BLE_UUID_PROGRESS, 1, 0, 1,
-                                       &m_progress_handle, &m_progress_cccd_handle));
+                                       WC_BLE_MAX_VALUE, &m_progress_handle, &m_progress_cccd_handle));
     APP_ERROR_CHECK(add_characteristic(WC_BLE_UUID_INFO, 1, 0, 0,
-                                       &m_info_handle, NULL));
+                                       WC_BLE_MAX_VALUE, &m_info_handle, NULL));
     APP_ERROR_CHECK(add_characteristic(WC_BLE_UUID_DATA, 0, 1, 0,
-                                       &m_data_handle, NULL));
+                                       240U, &m_data_handle, NULL));
 
     NRF_LOG_INFO("BLE: WordCard service ready (service 0x%04X).",
                  (unsigned)WC_BLE_UUID_SERVICE);
@@ -481,6 +491,24 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
             NRF_LOG_INFO("BLE: central disconnected.");
             break;
 
+        case BLE_GATTS_EVT_EXCHANGE_MTU_REQUEST:
+            (void)sd_ble_gatts_exchange_mtu_reply(
+                p_ble_evt->evt.gatts_evt.conn_handle,
+                NRF_SDH_BLE_GATT_MAX_MTU_SIZE);
+            break;
+
+        case BLE_GATTS_EVT_HVN_TX_COMPLETE:
+            break;
+
+        case BLE_GAP_EVT_CONN_PARAM_UPDATE:
+            NRF_LOG_INFO("BLE: conn params min=%u max=%u lat=%u sup=%u t=%u.",
+                         (unsigned)p_ble_evt->evt.gap_evt.params.conn_param_update.conn_params.min_conn_interval,
+                         (unsigned)p_ble_evt->evt.gap_evt.params.conn_param_update.conn_params.max_conn_interval,
+                         (unsigned)p_ble_evt->evt.gap_evt.params.conn_param_update.conn_params.slave_latency,
+                         (unsigned)p_ble_evt->evt.gap_evt.params.conn_param_update.conn_params.conn_sup_timeout,
+                         (unsigned)uptime_ms());
+            break;
+
         case BLE_GATTS_EVT_WRITE:
         {
             ble_gatts_evt_write_t const * p_write =
@@ -510,6 +538,11 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
                 memcpy(m_cmd, p_write->data, len);
                 m_cmd_len = len;
                 m_cmd_pending = true;
+
+                if ((len > 0U) && (p_write->data[0] == WC_BLE_CMD_END_UPLOAD))
+                {
+                    NRF_LOG_INFO("BLE: END cmd rx t=%u.", (unsigned)uptime_ms());
+                }
             }
             else if ((p_write->handle == m_data_handle) && (p_write->offset == 0U))
             {

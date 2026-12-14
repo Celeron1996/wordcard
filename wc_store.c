@@ -517,3 +517,65 @@ bool wc_store_remove_file(const char * name)
 
     return (err == LFS_ERR_OK) || (err == LFS_ERR_NOENT);
 }
+
+
+bool wc_store_file_open_read(const char * name, lfs_file_t * file)
+{
+    if (!m_ready || (name == NULL) || (file == NULL))
+    {
+        return false;
+    }
+
+    return lfs_file_open(&m_lfs, file, name, LFS_O_RDONLY) == LFS_ERR_OK;
+}
+
+
+int32_t wc_store_file_size(lfs_file_t * file)
+{
+    if (!m_ready || (file == NULL))
+    {
+        return -1;
+    }
+
+    lfs_soff_t size = lfs_file_size(&m_lfs, file);
+
+    if ((size < 0) || (size > INT32_MAX))
+    {
+        return -1;
+    }
+
+    return (int32_t)size;
+}
+
+
+int wc_store_file_read(lfs_file_t * file, void * data, uint32_t len)
+{
+    if (!m_ready || (file == NULL) || (data == NULL))
+    {
+        return LFS_ERR_INVAL;
+    }
+
+    lfs_ssize_t got = lfs_file_read(&m_lfs, file, data, len);
+
+    if (got < 0)
+    {
+        return (int)got;
+    }
+    if (got > INT32_MAX)
+    {
+        return LFS_ERR_IO;
+    }
+
+    return (int)got;
+}
+
+
+int wc_store_file_close(lfs_file_t * file)
+{
+    if (!m_ready || (file == NULL))
+    {
+        return LFS_ERR_INVAL;
+    }
+
+    return lfs_file_close(&m_lfs, file);
+}

@@ -333,19 +333,30 @@ uint16_t wc_app_familiar_count(const wc_app_t * app)
 }
 
 
-uint32_t wc_app_familiar_bitmap(const wc_app_t * app)
+void wc_app_familiar_bitmap(const wc_app_t * app, uint8_t * out,
+                            uint16_t out_bytes)
 {
-    uint32_t bitmap = 0;
+    if (out == NULL)
+    {
+        return;
+    }
 
-    for (uint16_t i = 0; (i < app->book->count) && (i < 32U); i++)
+    memset(out, 0, out_bytes);
+
+    uint16_t limit = (uint16_t)(out_bytes * 8U);
+
+    if (limit > WC_MAX_WORDS)
+    {
+        limit = WC_MAX_WORDS;
+    }
+
+    for (uint16_t i = 0; (i < app->book->count) && (i < limit); i++)
     {
         if (app->familiar[i])
         {
-            bitmap |= (uint32_t)1U << i;
+            out[i >> 3] |= (uint8_t)(1U << (i & 7U));
         }
     }
-
-    return bitmap;
 }
 
 

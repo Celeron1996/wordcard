@@ -7,7 +7,7 @@
 #include "wc_button.h"
 #include "wc_wordbook.h"
 
-#define WC_MAX_WORDS 32
+#define WC_MAX_WORDS 128
 
 typedef enum
 {
@@ -56,7 +56,8 @@ void wc_app_get_screensaver_config(bool * enabled, uint16_t * timeout_s);
 /* BLE / remote-control API. */
 bool wc_app_set_familiar(uint16_t index, bool familiar);
 void wc_app_reset_progress(void);
-uint32_t wc_app_familiar_bitmap(const wc_app_t * app);
+void wc_app_familiar_bitmap(const wc_app_t * app, uint8_t * out,
+                            uint16_t out_bytes);
 
 const char * wc_app_mode_name(wc_mode_t mode);
 

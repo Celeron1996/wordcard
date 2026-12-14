@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app_timer.h"
 #include "app_util.h"
 #include "nrf.h"
 #include "nrf_log.h"
@@ -280,7 +281,7 @@ static void draw_completion(const wc_app_t * app)
 {
     char stats[16];
 
-    text_center(WC_FONT_CN16, WC_FONT_CN16, 46, "本词书", EPD_MONO_BLACK);
+    text_center(WC_FONT_CN16, WC_FONT_CN16, 46, "全部词书", EPD_MONO_BLACK);
     text_center(WC_FONT_CN16, WC_FONT_CN16, 68, "全部熟悉", EPD_MONO_BLACK);
     hline(48, 103, 88);
 
@@ -330,6 +331,9 @@ void wc_ui_init(void)
 
 void wc_ui_render(const wc_app_t * app)
 {
+    uint32_t render_start = DWT->CYCCNT;
+    uint32_t render_ticks = app_timer_cnt_get();
+
     epd_mono_clear(EPD_MONO_WHITE);
 
     if (app->screensaver)
@@ -353,6 +357,7 @@ void wc_ui_render(const wc_app_t * app)
         draw_footer(app);
     }
 
+    uint32_t draw_ms = dwt_ms_since(render_start);
     uint32_t start = DWT->CYCCNT;
     epd_mono_show_partial();
     uint32_t elapsed = dwt_ms_since(start);
@@ -364,7 +369,11 @@ void wc_ui_render(const wc_app_t * app)
                  (unsigned)app->book->count,
                  (unsigned)app->revealed,
                  (int)app->result);
-    NRF_LOG_INFO("UI: complete=%u, %u ms",
+    uint32_t render_elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), render_ticks);
+
+    NRF_LOG_INFO("UI: complete=%u, draw=%u ms partial=%u ms total=%u ms",
                  (unsigned)app->complete,
-                 (unsigned)elapsed);
+                 (unsigned)draw_ms,
+                 (unsigned)elapsed,
+                 (unsigned)(((uint64_t)render_elapsed * 1000U) / APP_TIMER_TICKS(1000)));
 }
