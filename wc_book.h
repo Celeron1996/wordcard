@@ -12,8 +12,14 @@
 #define WC_BOOK_MAX_GLYPHS          256U
 #define WC_BOOK_MAX_TOTAL_WORDS     128U
 #define WC_BOOK_MAX_TOTAL_GLYPHS    512U
-#define WC_BOOK_SLOT_COUNT          4U
 #define WC_BOOK_TITLE_MAX           48U
+#define WC_BOOK_LIST_PAGE_MAX       4U
+
+typedef struct
+{
+    uint16_t id;
+    uint8_t  word_count;
+} wc_book_entry_t;
 
 void wc_book_init(void);
 
@@ -27,9 +33,12 @@ void wc_book_abort_upload(void);
 bool wc_book_upload_active(void);
 uint16_t wc_book_upload_received(void);
 
-bool wc_book_delete(uint8_t slot);
-void wc_book_list(uint8_t * mask, uint8_t * word_counts);
-/* Copies the slot title (UTF-8, truncated at a character boundary). */
-uint16_t wc_book_copy_title(uint8_t slot, char * out, uint16_t out_size);
+bool wc_book_delete(uint16_t id);
+bool wc_book_list_page(uint16_t offset, uint8_t max_entries,
+                       uint16_t * total_count, uint8_t * page_count,
+                       wc_book_entry_t * entries);
+bool wc_book_has_id(uint16_t id);
+/* Copies the book title (UTF-8, truncated at a character boundary). */
+uint16_t wc_book_copy_title(uint16_t id, char * out, uint16_t out_size);
 
 #endif /* WC_BOOK_H */

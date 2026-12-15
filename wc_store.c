@@ -13,6 +13,7 @@
 #define WC_STORE_CACHE_SIZE     256U
 #define WC_STORE_LOOKAHEAD      32U
 #define WC_STORE_BLOCK_CYCLES   500
+#define WC_STORE_RESERVED_BLOCKS 3U
 
 #define WC_STORE_MAGIC_0        'W'
 #define WC_STORE_MAGIC_1        'C'
@@ -29,6 +30,7 @@
 
 static lfs_t m_lfs;
 static bool m_ready;
+static uint32_t m_block_count;
 
 static uint8_t m_read_buffer[WC_STORE_CACHE_SIZE];
 static uint8_t m_prog_buffer[WC_STORE_CACHE_SIZE];
@@ -222,6 +224,7 @@ bool wc_store_init(void)
         return false;
     }
 
+    m_block_count = (uint32_t)cfg.block_count;
     m_ready = true;
     NRF_LOG_INFO("STORE: LittleFS mounted, %u blocks.",
                  (unsigned)cfg.block_count);
@@ -578,4 +581,100 @@ int wc_store_file_close(lfs_file_t * file)
     }
 
     return lfs_file_close(&m_lfs, file);
+}
+
+
+bool wc_store_dir_foreach(wc_store_dir_cb_t cb, void * context)
+{
+    if (!m_ready || (cb == NULL))
+    {
+        return false;
+    }
+
+    lfs_dir_t dir;
+    int err = lfs_dir_open(&m_lfs, &dir, "/");
+
+    if (err != LFS_ERR_OK)
+    {
+        return false;
+    }
+
+    bool ok = true;
+
+    for (;;)
+    {
+        struct lfs_info info;
+        err = lfs_dir_read(&m_lfs, &dir, &info);
+
+        if (err < 0)
+        {
+            ok = false;
+            break;
+        }
+        if (err == 0)
+        {
+            break;
+        }
+
+        if (info.type == LFS_TYPE_REG)
+        {
+            cb(info.name, context);
+        }
+    }
+
+    (void)lfs_dir_close(&m_lfs, &dir);
+    return ok;
+}
+
+
+bool wc_store_get_info(uint32_t * total_bytes, uint32_t * used_bytes,
+                       uint32_t * free_bytes)
+{
+    if (!m_ready || (m_block_count == 0U))
+    {
+        return false;
+    }
+
+    lfs_ssize_t used_blocks = lfs_fs_size(&m_lfs);
+
+    if (used_blocks < 0)
+    {
+        return false;
+    }
+
+    uint32_t used = (uint32_t)used_blocks;
+    uint32_t usable = 0U;
+
+    if (used + WC_STORE_RESERVED_BLOCKS < m_block_count)
+    {
+        usable = m_block_count - used - WC_STORE_RESERVED_BLOCKS;
+    }
+
+    if (total_bytes != NULL)
+    {
+        *total_bytes = m_block_count * WC_STORE_BLOCK_SIZE;
+    }
+    if (used_bytes != NULL)
+    {
+        *used_bytes = used * WC_STORE_BLOCK_SIZE;
+    }
+    if (free_bytes != NULL)
+    {
+        *free_bytes = usable * WC_STORE_BLOCK_SIZE;
+    }
+
+    return true;
+}
+
+
+bool wc_store_can_store(uint32_t length)
+{
+    uint32_t free_bytes = 0U;
+
+    if (!wc_store_get_info(NULL, NULL, &free_bytes))
+    {
+        return false;
+    }
+
+    return length <= free_bytes;
 }

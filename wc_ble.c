@@ -13,6 +13,7 @@
 #include "wc_book.h"
 #include "wc_flash.h"
 #include "wc_media.h"
+#include "wc_store.h"
 
 #define WC_BLE_UUID_SERVICE     0x0001U
 #define WC_BLE_UUID_CMD         0x0002U
@@ -38,6 +39,7 @@
 #define WC_BLE_CMD_LIST_BOOKS        0x13U
 #define WC_BLE_CMD_DELETE_BOOK       0x15U
 #define WC_BLE_CMD_GET_BOOK_TITLE    0x16U
+#define WC_BLE_CMD_GET_STORAGE       0x17U
 #define WC_BLE_CMD_SS_IMAGE_BEGIN    0x20U
 #define WC_BLE_CMD_SS_IMAGE_END      0x21U
 #define WC_BLE_CMD_SS_IMAGE_DELETE   0x22U
@@ -386,24 +388,61 @@ static void process_command(void)
 
         case WC_BLE_CMD_LIST_BOOKS:
         {
-            uint8_t mask = 0;
-            uint8_t counts[WC_BOOK_SLOT_COUNT] = { 0, 0, 0, 0 };
-            wc_book_list(&mask, counts);
+            uint16_t offset = 0U;
+
+            if (m_cmd_len >= 3U)
+            {
+                offset = (uint16_t)((uint16_t)m_cmd[1] |
+                                    ((uint16_t)m_cmd[2] << 8));
+            }
+
+            uint16_t total = 0U;
+            uint8_t page_count = 0U;
+            wc_book_entry_t entries[WC_BOOK_LIST_PAGE_MAX];
+            bool ok = wc_book_list_page(offset, WC_BOOK_LIST_PAGE_MAX,
+                                        &total, &page_count, entries);
 
             response[0] = command | WC_BLE_RSP_FLAG;
-            response[1] = WC_BLE_STATUS_OK;
-            response[2] = mask;
-            for (uint8_t i = 0; i < WC_BOOK_SLOT_COUNT; i++)
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            uint16_t rsp_len = 2U;
+
+            if (ok)
             {
-                response[3U + i] = counts[i];
+                response[2] = (uint8_t)total;
+                response[3] = (uint8_t)(total >> 8);
+                response[4] = (uint8_t)offset;
+                response[5] = (uint8_t)(offset >> 8);
+                response[6] = page_count;
+                rsp_len = 7U;
+
+                for (uint8_t i = 0U; i < page_count; i++)
+                {
+                    response[rsp_len++] = (uint8_t)entries[i].id;
+                    response[rsp_len++] = (uint8_t)(entries[i].id >> 8);
+                    response[rsp_len++] = entries[i].word_count;
+                }
             }
-            send_response(response, (uint16_t)(3U + WC_BOOK_SLOT_COUNT));
+
+            send_response(response, rsp_len);
             break;
         }
 
         case WC_BLE_CMD_DELETE_BOOK:
         {
-            bool ok = (m_cmd_len >= 2U) && wc_book_delete(m_cmd[1]);
+            uint16_t id = 0U;
+            bool ok = false;
+
+            if (m_cmd_len >= 3U)
+            {
+                id = (uint16_t)((uint16_t)m_cmd[1] |
+                                ((uint16_t)m_cmd[2] << 8));
+                ok = wc_book_delete(id);
+            }
+            else if (m_cmd_len >= 2U)
+            {
+                id = m_cmd[1];
+                ok = wc_book_delete(id);
+            }
 
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
@@ -484,37 +523,76 @@ static void process_command(void)
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = WC_BLE_STATUS_INVALID;
             uint16_t rsp_len = 2U;
+            uint16_t id = 0U;
+            uint8_t offset = 0U;
+            bool have_id = false;
 
-            if ((m_cmd_len >= 3U) && (m_cmd[1] < WC_BOOK_SLOT_COUNT))
+            if (m_cmd_len >= 4U)
             {
-                uint8_t mask = 0;
-                wc_book_list(&mask, NULL);
+                id = (uint16_t)((uint16_t)m_cmd[1] |
+                                ((uint16_t)m_cmd[2] << 8));
+                offset = m_cmd[3];
+                have_id = true;
+            }
+            else if (m_cmd_len >= 3U)
+            {
+                id = m_cmd[1];
+                offset = m_cmd[2];
+                have_id = true;
+            }
 
-                if ((mask & (1U << m_cmd[1])) != 0U)
+            if (have_id && wc_book_has_id(id))
+            {
+                char title[WC_BOOK_TITLE_MAX + 1U];
+                uint16_t title_len = wc_book_copy_title(
+                    id, title, (uint16_t)sizeof(title));
+                uint16_t chunk_len = 0U;
+
+                if (offset < title_len)
                 {
-                    char title[WC_BOOK_TITLE_MAX + 1U];
-                    uint16_t title_len = wc_book_copy_title(
-                        m_cmd[1], title, (uint16_t)sizeof(title));
-                    uint8_t offset = m_cmd[2];
-                    uint16_t chunk_len = 0U;
+                    chunk_len = (uint16_t)(title_len - offset);
 
-                    if (offset < title_len)
+                    if (chunk_len > (WC_BLE_MAX_VALUE - 4U))
                     {
-                        chunk_len = (uint16_t)(title_len - offset);
-
-                        if (chunk_len > (WC_BLE_MAX_VALUE - 4U))
-                        {
-                            chunk_len = (uint16_t)(WC_BLE_MAX_VALUE - 4U);
-                        }
-
-                        memcpy(&response[4], &title[offset], chunk_len);
+                        chunk_len = (uint16_t)(WC_BLE_MAX_VALUE - 4U);
                     }
 
-                    response[1] = WC_BLE_STATUS_OK;
-                    response[2] = (uint8_t)title_len;
-                    response[3] = offset;
-                    rsp_len = (uint16_t)(4U + chunk_len);
+                    memcpy(&response[4], &title[offset], chunk_len);
                 }
+
+                response[1] = WC_BLE_STATUS_OK;
+                response[2] = (uint8_t)title_len;
+                response[3] = offset;
+                rsp_len = (uint16_t)(4U + chunk_len);
+            }
+
+            send_response(response, rsp_len);
+            break;
+        }
+
+        case WC_BLE_CMD_GET_STORAGE:
+        {
+            uint32_t total = 0U;
+            uint32_t used = 0U;
+            uint32_t free_bytes = 0U;
+            bool ok = wc_store_get_info(&total, &used, &free_bytes);
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            uint16_t rsp_len = 2U;
+
+            if (ok)
+            {
+                for (uint8_t i = 0U; i < 4U; i++)
+                {
+                    response[2U + i] = (uint8_t)(total >> (8U * i));
+                    response[6U + i] = (uint8_t)(used >> (8U * i));
+                    response[10U + i] = (uint8_t)(free_bytes >> (8U * i));
+                }
+                rsp_len = 14U;
+                NRF_LOG_INFO("BLE: storage total=%u used=%u free=%u.",
+                             (unsigned)total, (unsigned)used,
+                             (unsigned)free_bytes);
             }
 
             send_response(response, rsp_len);

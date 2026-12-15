@@ -361,12 +361,13 @@ epd_sleep();                // 深度睡眠
 | `06` ENTER_SCREENSAVER | 无 | `86 00` |
 | `07` GET_SCREENSAVER | 无 | `87 00` + 开启/超时低/高 |
 | `08` SET_SCREENSAVER | 开启、超时低/高 | `88 00` 或 `88 01` |
-| `10` BEGIN_UPLOAD | 总长度低/高（固件自动选择空槽） | `90 00` 或 `90 01` |
+| `10` BEGIN_UPLOAD | 总长度低/高（检查文件系统容量并分配空闲书 ID） | `90 00` 或 `90 01` |
 | `11` END_UPLOAD | 无 | `91 00` 或 `91 01` |
 | `12` ABORT_UPLOAD | 无 | `92 00` |
-| `13` LIST_BOOKS | 无 | `93 00` + mask + wc0..wc3（各槽词数） |
-| `15` DELETE_BOOK | slot | `95 00` 或 `95 01` |
-| `16` GET_BOOK_TITLE | slot、offset | `96 00` + 总长度 + offset + 最多 16 字节标题分片；无该槽返回 `96 01` |
+| `13` LIST_BOOKS | offset 低/高（可省略=0） | `93 00` + total 低/高 + offset 低/高 + n + n×(id 低/高、词数)，每页最多 4 条 |
+| `15` DELETE_BOOK | 书 ID 低/高 | `95 00` 或 `95 01` |
+| `16` GET_BOOK_TITLE | 书 ID 低/高、offset | `96 00` + 总长度 + offset + 最多 16 字节标题分片；不存在返回 `96 01` |
+| `17` GET_STORAGE | 无 | `97 00` + total/used/free 各 u32 LE（free 为预留 LittleFS 3 块后的安全可写字节） |
 | `20` SS_IMAGE_BEGIN | 长度低/高（2888） | `A0 00` 或 `A0 01` |
 | `21` SS_IMAGE_END | 无 | `A1 00` 或 `A1 01` |
 | `22` SS_IMAGE_DELETE | 无 | `A2 00` 或 `A2 01` |
@@ -375,15 +376,26 @@ epd_sleep();                // 深度睡眠
 `05`（APP 切换模式）已移除，模式改由设备端长按 × 3 秒切换。
 `7F` 为测试调试命令（无响应，仅在固件日志打印 `DBG:` 行，供 ESP32 测试主机使用）。
 
-词书下载流程：`BEGIN_UPLOAD(total)` → 固件自动选择空闲 slot（4 个全满返回 `90 01`）
-→ 通过 Data 特征发送原始包（每次 20 字节，write without response，40 ms 间隔）
-→ `END_UPLOAD`。固件把包保存为 LittleFS `book<slot>.bin`，并把所有已存词书按 slot
-顺序合并成一份总词书（背单词 / 刷词共用，不再有 active/select 使能逻辑）。
-合并上限：总词数 128、总字形 512、合并包 16 KB；超出时拒绝上传并保留原词书。
+词书不再固定 4 个槽位，而是以 LittleFS 文件 `book<id>.bin` 动态存储（id 0..65534，
+优先复用最小空闲 id），**词书数量不设硬编码上限，只由文件系统剩余容量决定**。
+`BEGIN_UPLOAD(total)` 时固件会先检查 LittleFS 安全剩余容量，不足直接返回 `90 01`；
+`GET_STORAGE(0x17)` 可获取文件系统 total/used/free 字节数（u32 小端，free 已预留
+LittleFS 内部 3 个块），APP 下载前先查询容量判断是否足够，固件接收时再 double check。
+
+`LIST_BOOKS(offset)` 分页返回：
+`93 00, total_lo, total_hi, offset_lo, offset_hi, n, n × (id_lo, id_hi, word_count)`，
+每页最多 4 本（响应不超过 20 字节）；APP 按 offset 翻页直到取完。
+`GET_BOOK_TITLE(id, offset)` 和 `DELETE_BOOK(id)` 均使用 16 位书 ID。
+删除前者先通过分页列表获取所有书 ID，删除后重建合并词书；所有已存词书默认合并参与学习。
+
+词书下载流程：`GET_STORAGE` 容量检查 → `BEGIN_UPLOAD(total)` → 通过 Data 特征发送原始包
+（MTU 协商后每包最多 240 字节，write with response，40 ms 间隔）→ `END_UPLOAD`。
+固件把包保存为 `book<id>.bin`，并把所有已存词书合并成一份总词书（背单词 / 刷词共用）。
+当前合并上限仍为：总词数 128、总字形 512、合并包 16 KB；超出时拒绝上传并保留原词书。
 上传或删除词书后重置学习进度。
 
-删除流程：先 `LIST_BOOKS` 获取 mask 和各槽词数，再 `DELETE_BOOK(slot)`；删除后重建合并词书。
-所有已存词书默认参与学习，如需排除某本词书只能通过 APP 删除。
+Flash 容量按 JEDEC ID 自动识别：W25Q16 为 2 MB（512 块），W25Q128 为 16 MB（4096 块），
+文件系统容量查询和下载检查均基于实际检测到的容量。
 包格式 `WCB1`：
 
 ```text
@@ -465,8 +477,8 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 当前词卡 UI + LittleFS + BLE 固件：Code = 48,224 B，RO-data = 34,672 B，
-  RW-data = 388 B，ZI-data = 45,820 B（应用 RAM 起点 0x20002548）
+- 当前词卡 UI + LittleFS + BLE 固件：Code = 49,312 B，RO-data = 34,672 B，
+  RW-data = 396 B，ZI-data = 44,988 B（应用 RAM 起点 0x20002548）
 - 默认屏保图片固化显示、自定义图片上传/保存/覆盖、删除自定义后回退默认图片已完成自动化验证
 - 屏幕刷新策略：进入屏保、退出屏保全刷（约 1935 ms），其余局部刷新；已取消周期性自动全刷
 - 备忘录功能已移除，旧 memo 文件会在启动时清理
@@ -479,12 +491,14 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 - 屏保自动超时、APP 立即进屏保、屏保开关/超时配置均已验证；保存耗时约 18–222 ms
 - 刷词模式直接显示中文释义；“下一词/上一词/休息一下”的“一”已按字面居中
 - BLE 词书上传已验证：8 个词、23 个中文字形、1193 字节；多本词书上传后自动合并为总词书
-- 多词书 slot 0–3 的上传、列表、删除、满槽拒绝、删除后复用空槽已验证；
-  删除或上传后自动重建合并词书并重置学习进度
+- 动态词书管理已验证：删除全部旧词书后连续上传 5 本成功（无 4 槽限制），分页列表
+  正确返回总数/首页 4 条；删除 book1 后再次上传复用 book1；`GET_STORAGE` 返回
+  total=2097152、used/free 动态变化
+- 删除或上传后自动重建合并词书并重置学习进度
 - 切换 LFRC 后，SPI Flash 读写/擦除后的 BLE 通知延迟由数秒降至约 15–50 ms，
   上传 END、删除响应及进度通知不再断连
 - W25Q16 2 MB 识别正常，LittleFS 首次格式化及后续挂载正常
 - 掉电恢复已验证：进度和屏保设置都能恢复
 - BLE 自定义服务和 5 个特征已在手机 nRF Connect 中发现；Progress 通知、
-  GET_INFO、GET/SET_SCREENSAVER、ENTER_SCREENSAVER、上传和 slot 命令正常
+  GET_INFO、GET/SET_SCREENSAVER、ENTER_SCREENSAVER、上传和动态词书管理命令正常
 - 旧六色屏实测：全刷约 27.7 秒，局部刷新无效（与全刷同时间），已停用

@@ -41,4 +41,13 @@ int32_t wc_store_file_size(lfs_file_t * file);
 int wc_store_file_read(lfs_file_t * file, void * data, uint32_t len);
 int wc_store_file_close(lfs_file_t * file);
 
+/* Iterate regular files in the root directory. */
+typedef void (*wc_store_dir_cb_t)(const char * name, void * context);
+bool wc_store_dir_foreach(wc_store_dir_cb_t cb, void * context);
+
+/* Filesystem capacity in bytes; free_bytes leaves headroom for LittleFS. */
+bool wc_store_get_info(uint32_t * total_bytes, uint32_t * used_bytes,
+                       uint32_t * free_bytes);
+bool wc_store_can_store(uint32_t length);
+
 #endif /* WC_STORE_H */

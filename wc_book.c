@@ -9,14 +9,15 @@
 #include "wc_font.h"
 #include "wc_store.h"
 
-#define WC_BOOK_LEGACY      "book.bin"
-#define WC_BOOK_HEADER      12U
-#define WC_BOOK_VERSION_BASIC 1U
-#define WC_BOOK_VERSION_TITLE 2U
+#define WC_BOOK_LEGACY         "book.bin"
+#define WC_BOOK_HEADER         12U
+#define WC_BOOK_VERSION_BASIC  1U
+#define WC_BOOK_VERSION_TITLE  2U
 #define WC_BOOK_TITLE_SCAN_MAX 256U
+#define WC_BOOK_ID_MAX         0xFFFEU
 
-#define WC_STREAM_BUF_SIZE  64U
-#define WC_GLYPH_MAX_BYTES  128U /* 32x32 1bpp */
+#define WC_STREAM_BUF_SIZE     64U
+#define WC_GLYPH_MAX_BYTES     128U /* 32x32 1bpp */
 
 typedef struct
 {
@@ -35,15 +36,40 @@ typedef struct
 
 typedef struct
 {
-    bool     active;
-    uint16_t remaining;
     uint32_t cp;
-    uint32_t prev_cp;
     uint8_t  width;
     uint8_t  height;
     uint8_t  advance;
     uint32_t bitmap_size;
 } glyph_cursor_t;
+
+typedef struct
+{
+    uint32_t pos;
+    uint16_t total_words;
+    bool     ok;
+} words_build_ctx_t;
+
+typedef struct
+{
+    uint32_t pos;
+    uint16_t total_glyphs;
+    bool     ok;
+} glyphs_build_ctx_t;
+
+typedef struct
+{
+    uint16_t offset;
+    uint8_t  max_entries;
+    uint8_t  count;
+    uint16_t total;
+    uint16_t ids[WC_BOOK_LIST_PAGE_MAX];
+} list_ctx_t;
+
+typedef struct
+{
+    uint16_t count;
+} count_ctx_t;
 
 static uint8_t m_package[WC_BOOK_MAX_PACKAGE];
 static wc_word_t m_words[WC_BOOK_MAX_TOTAL_WORDS];
@@ -52,16 +78,10 @@ static wc_wordbook_t m_book;
 static wc_font_t m_font;
 static bool m_uploaded;
 
-/* m_slot_mask contains every slot file currently stored on flash. */
-static uint8_t m_slot_mask;
-static char m_slot_titles[WC_BOOK_SLOT_COUNT][WC_BOOK_TITLE_MAX + 1U];
-
 static bool m_upload_active;
-static uint8_t m_upload_slot;
+static uint16_t m_upload_id;
 static uint16_t m_upload_expected;
 static uint16_t m_upload_length;
-
-static book_stream_t m_streams[WC_BOOK_SLOT_COUNT];
 
 
 static uint16_t get_u16(const uint8_t * p)
@@ -93,24 +113,71 @@ static void put_u32(uint8_t * p, uint32_t value)
 }
 
 
-static void slot_name(uint8_t slot, bool temporary, char * name, size_t size)
+static void book_name(uint16_t id, bool temporary, char * name, size_t size)
 {
-    snprintf(name, size, "book%u.%s", (unsigned)slot, temporary ? "tmp" : "bin");
+    snprintf(name, size, "book%u.%s", (unsigned)id,
+             temporary ? "tmp" : "bin");
 }
 
 
-static uint8_t popcount4(uint8_t mask)
+static bool parse_book_name(const char * name, uint16_t * id_out,
+                            bool * temporary_out)
 {
-    uint8_t count = 0;
-
-    for (uint8_t i = 0; i < WC_BOOK_SLOT_COUNT; i++)
+    if ((name == NULL) || (strncmp(name, "book", 4U) != 0))
     {
-        if ((mask & (1U << i)) != 0U)
-        {
-            count++;
-        }
+        return false;
     }
-    return count;
+
+    const char * p = &name[4];
+
+    if ((*p < '0') || (*p > '9'))
+    {
+        return false;
+    }
+
+    uint32_t value = 0U;
+
+    while ((*p >= '0') && (*p <= '9'))
+    {
+        value = value * 10U + (uint32_t)(*p - '0');
+
+        if (value > 0xFFFFU)
+        {
+            return false;
+        }
+        p++;
+    }
+
+    if (*p != '.')
+    {
+        return false;
+    }
+    p++;
+
+    bool temporary;
+
+    if (strcmp(p, "bin") == 0)
+    {
+        temporary = false;
+    }
+    else if (strcmp(p, "tmp") == 0)
+    {
+        temporary = true;
+    }
+    else
+    {
+        return false;
+    }
+
+    if (id_out != NULL)
+    {
+        *id_out = (uint16_t)value;
+    }
+    if (temporary_out != NULL)
+    {
+        *temporary_out = temporary;
+    }
+    return true;
 }
 
 
@@ -148,7 +215,7 @@ static uint16_t utf8_copy_trunc(char * dst, uint16_t dst_size,
         }
         else
         {
-            char_len = 1U; /* Invalid lead byte: copy it alone. */
+            char_len = 1U;
         }
 
         if (char_len > (src_len - i))
@@ -331,15 +398,6 @@ static void stream_close(book_stream_t * s)
     {
         (void)wc_store_file_close(&s->file);
         s->open = false;
-    }
-}
-
-
-static void streams_close_all(void)
-{
-    for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
-    {
-        stream_close(&m_streams[slot]);
     }
 }
 
@@ -541,240 +599,234 @@ static bool read_glyph_header(book_stream_t * s, glyph_cursor_t * cursor)
 }
 
 
-static bool build_merged_package(uint8_t mask, uint32_t * out_len)
+static void words_dir_cb(const char * name, void * context)
 {
-    uint32_t pos = WC_BOOK_HEADER;
-    uint16_t total_words = 0;
-    uint16_t total_glyphs = 0;
+    words_build_ctx_t * ctx = (words_build_ctx_t *)context;
+    uint16_t id;
+    bool temporary;
 
-    streams_close_all();
-
-    /* Pass 1: append all words, in slot order. */
-    for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
+    if (!ctx->ok || !parse_book_name(name, &id, &temporary) || temporary)
     {
-        if ((mask & (1U << slot)) == 0U)
-        {
-            continue;
-        }
-
-        char name[16];
-        slot_name(slot, false, name, sizeof(name));
-
-        book_stream_t * s = &m_streams[slot];
-        book_header_t header;
-
-        if (!stream_open(s, name) || !read_book_header(s, &header))
-        {
-            streams_close_all();
-            return false;
-        }
-
-        for (uint16_t w = 0; w < header.word_count; w++)
-        {
-            bool nonempty[3] = { false, false, false };
-
-            for (uint8_t field = 0; field < 3U; field++)
-            {
-                if (!copy_field_to_package(s, &pos, &nonempty[field]))
-                {
-                    streams_close_all();
-                    return false;
-                }
-            }
-
-            if (!nonempty[0] || !nonempty[2])
-            {
-                streams_close_all();
-                return false;
-            }
-
-            total_words++;
-            if (total_words > WC_BOOK_MAX_TOTAL_WORDS)
-            {
-                streams_close_all();
-                return false;
-            }
-        }
-
-        stream_close(s);
+        return;
     }
 
-    if (total_words == 0U)
+    book_stream_t stream;
+    book_header_t header;
+
+    if (!stream_open(&stream, name) ||
+        !read_book_header(&stream, &header))
     {
-        streams_close_all();
-        return false;
+        ctx->ok = false;
+        stream_close(&stream);
+        return;
     }
 
-    /* Pass 2: merge per-slot sorted glyph tables into one sorted table. */
-    glyph_cursor_t cursors[WC_BOOK_SLOT_COUNT];
-    memset(cursors, 0, sizeof(cursors));
-
-    for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
+    for (uint16_t w = 0; (w < header.word_count) && ctx->ok; w++)
     {
-        if ((mask & (1U << slot)) == 0U)
+        bool nonempty[3] = { false, false, false };
+
+        for (uint8_t field = 0; field < 3U; field++)
         {
-            continue;
-        }
-
-        char name[16];
-        slot_name(slot, false, name, sizeof(name));
-
-        book_stream_t * s = &m_streams[slot];
-        book_header_t header;
-
-        if (!stream_open(s, name) || !read_book_header(s, &header))
-        {
-            streams_close_all();
-            return false;
-        }
-
-        if (header.glyph_count == 0U)
-        {
-            stream_close(s);
-            continue;
-        }
-
-        bool ok = true;
-
-        for (uint16_t w = 0; ok && (w < header.word_count); w++)
-        {
-            for (uint8_t field = 0; ok && (field < 3U); field++)
+            if (!copy_field_to_package(&stream, &ctx->pos, &nonempty[field]))
             {
-                ok = skip_field(s);
-            }
-        }
-
-        if (!ok || !read_glyph_header(s, &cursors[slot]))
-        {
-            streams_close_all();
-            return false;
-        }
-
-        cursors[slot].remaining = header.glyph_count;
-        cursors[slot].prev_cp = cursors[slot].cp;
-        cursors[slot].active = true;
-    }
-
-    uint8_t bitmap[WC_GLYPH_MAX_BYTES];
-
-    for (;;)
-    {
-        bool found = false;
-        uint32_t min_cp = 0;
-
-        for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
-        {
-            if (!cursors[slot].active)
-            {
-                continue;
-            }
-
-            if (!found || (cursors[slot].cp < min_cp))
-            {
-                min_cp = cursors[slot].cp;
-                found = true;
-            }
-        }
-
-        if (!found)
-        {
-            break;
-        }
-
-        uint8_t owner = 0;
-
-        for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
-        {
-            if (cursors[slot].active && (cursors[slot].cp == min_cp))
-            {
-                owner = slot;
+                ctx->ok = false;
                 break;
             }
         }
 
-        glyph_cursor_t * oc = &cursors[owner];
-
-        if (!stream_read(&m_streams[owner], bitmap, oc->bitmap_size))
+        if (!nonempty[0] || !nonempty[2])
         {
-            streams_close_all();
-            return false;
+            ctx->ok = false;
+            break;
         }
 
-        if (((uint32_t)pos + 8U + oc->bitmap_size > WC_BOOK_MAX_PACKAGE) ||
-            (total_glyphs >= WC_BOOK_MAX_TOTAL_GLYPHS))
+        ctx->total_words++;
+
+        if (ctx->total_words > WC_BOOK_MAX_TOTAL_WORDS)
         {
-            streams_close_all();
-            return false;
-        }
-
-        put_u32(&m_package[pos], min_cp);
-        m_package[pos + 4U] = oc->width;
-        m_package[pos + 5U] = oc->height;
-        m_package[pos + 6U] = oc->advance;
-        m_package[pos + 7U] = 0U;
-        memcpy(&m_package[pos + 8U], bitmap, oc->bitmap_size);
-        pos += 8U + oc->bitmap_size;
-        total_glyphs++;
-
-        for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
-        {
-            glyph_cursor_t * c = &cursors[slot];
-
-            if (!c->active || (c->cp != min_cp))
-            {
-                continue;
-            }
-
-            if (slot != owner)
-            {
-                if (!stream_read(&m_streams[slot], bitmap, c->bitmap_size))
-                {
-                    streams_close_all();
-                    return false;
-                }
-            }
-
-            c->remaining--;
-
-            if (c->remaining == 0U)
-            {
-                c->active = false;
-                stream_close(&m_streams[slot]);
-            }
-            else
-            {
-                if (!read_glyph_header(&m_streams[slot], c) ||
-                    (c->cp <= c->prev_cp))
-                {
-                    streams_close_all();
-                    return false;
-                }
-                c->prev_cp = c->cp;
-            }
+            ctx->ok = false;
+            break;
         }
     }
 
-    streams_close_all();
+    stream_close(&stream);
+}
+
+
+static void glyphs_dir_cb(const char * name, void * context)
+{
+    glyphs_build_ctx_t * ctx = (glyphs_build_ctx_t *)context;
+    uint16_t id;
+    bool temporary;
+
+    if (!ctx->ok || !parse_book_name(name, &id, &temporary) || temporary)
+    {
+        return;
+    }
+
+    book_stream_t stream;
+    book_header_t header;
+
+    if (!stream_open(&stream, name) ||
+        !read_book_header(&stream, &header))
+    {
+        ctx->ok = false;
+        stream_close(&stream);
+        return;
+    }
+
+    if (header.glyph_count == 0U)
+    {
+        stream_close(&stream);
+        return;
+    }
+
+    bool ok = true;
+
+    for (uint16_t w = 0; ok && (w < header.word_count); w++)
+    {
+        for (uint8_t field = 0; ok && (field < 3U); field++)
+        {
+            ok = skip_field(&stream);
+        }
+    }
+
+    uint32_t previous_cp = 0;
+
+    for (uint16_t g = 0; ok && (g < header.glyph_count); g++)
+    {
+        glyph_cursor_t cursor;
+
+        if (!read_glyph_header(&stream, &cursor) ||
+            (cursor.cp <= previous_cp))
+        {
+            ok = false;
+            break;
+        }
+        previous_cp = cursor.cp;
+
+        uint8_t bitmap[WC_GLYPH_MAX_BYTES];
+
+        if (!stream_read(&stream, bitmap, cursor.bitmap_size))
+        {
+            ok = false;
+            break;
+        }
+
+        uint16_t idx = 0U;
+
+        while ((idx < ctx->total_glyphs) &&
+               (m_glyphs[idx].codepoint < cursor.cp))
+        {
+            idx++;
+        }
+
+        if ((idx < ctx->total_glyphs) &&
+            (m_glyphs[idx].codepoint == cursor.cp))
+        {
+            continue; /* Duplicate glyph: keep the first copy. */
+        }
+
+        uint32_t glyph_size = 8U + cursor.bitmap_size;
+
+        if (((uint64_t)ctx->pos + glyph_size > WC_BOOK_MAX_PACKAGE) ||
+            (ctx->total_glyphs >= WC_BOOK_MAX_TOTAL_GLYPHS))
+        {
+            ok = false;
+            break;
+        }
+
+        uint32_t insert_offset = (idx < ctx->total_glyphs)
+                                 ? (uint32_t)m_glyphs[idx].offset
+                                 : ctx->pos;
+        uint32_t tail = ctx->pos - insert_offset;
+
+        if (tail > 0U)
+        {
+            memmove(&m_package[insert_offset + glyph_size],
+                    &m_package[insert_offset], tail);
+        }
+
+        put_u32(&m_package[insert_offset], cursor.cp);
+        m_package[insert_offset + 4U] = cursor.width;
+        m_package[insert_offset + 5U] = cursor.height;
+        m_package[insert_offset + 6U] = cursor.advance;
+        m_package[insert_offset + 7U] = 0U;
+        memcpy(&m_package[insert_offset + 8U], bitmap, cursor.bitmap_size);
+
+        if (idx < ctx->total_glyphs)
+        {
+            memmove(&m_glyphs[idx + 1U], &m_glyphs[idx],
+                    (size_t)(ctx->total_glyphs - idx) * sizeof(m_glyphs[0]));
+
+            for (uint16_t j = (uint16_t)(idx + 1U);
+                 j <= ctx->total_glyphs; j++)
+            {
+                m_glyphs[j].offset =
+                    (uint16_t)(m_glyphs[j].offset + glyph_size);
+            }
+        }
+
+        m_glyphs[idx].codepoint = cursor.cp;
+        m_glyphs[idx].width = cursor.width;
+        m_glyphs[idx].height = cursor.height;
+        m_glyphs[idx].advance = cursor.advance;
+        m_glyphs[idx].offset = (uint16_t)insert_offset;
+        ctx->pos += glyph_size;
+        ctx->total_glyphs++;
+    }
+
+    if (!ok)
+    {
+        ctx->ok = false;
+    }
+    stream_close(&stream);
+}
+
+
+static bool build_merged_package(uint32_t * out_len)
+{
+    words_build_ctx_t words_ctx;
+    words_ctx.pos = WC_BOOK_HEADER;
+    words_ctx.total_words = 0U;
+    words_ctx.ok = true;
+
+    if (!wc_store_dir_foreach(words_dir_cb, &words_ctx) ||
+        !words_ctx.ok || (words_ctx.total_words == 0U))
+    {
+        return false;
+    }
+
+    glyphs_build_ctx_t glyphs_ctx;
+    glyphs_ctx.pos = words_ctx.pos;
+    glyphs_ctx.total_glyphs = 0U;
+    glyphs_ctx.ok = true;
+
+    if (!wc_store_dir_foreach(glyphs_dir_cb, &glyphs_ctx) ||
+        !glyphs_ctx.ok)
+    {
+        return false;
+    }
 
     m_package[0] = 'W';
     m_package[1] = 'C';
     m_package[2] = 'B';
     m_package[3] = '1';
     put_u16(&m_package[4], WC_BOOK_VERSION_BASIC);
-    put_u16(&m_package[6], total_words);
-    put_u16(&m_package[8], total_glyphs);
+    put_u16(&m_package[6], words_ctx.total_words);
+    put_u16(&m_package[8], glyphs_ctx.total_glyphs);
     put_u16(&m_package[10], 0U);
 
-    *out_len = pos;
+    *out_len = glyphs_ctx.pos;
     return true;
 }
 
 
-static bool rebuild_deck(uint8_t mask)
+static bool rebuild_deck(void)
 {
     uint32_t length = 0;
 
-    if (!build_merged_package(mask, &length))
+    if (!build_merged_package(&length))
     {
         return false;
     }
@@ -791,6 +843,29 @@ static bool rebuild_deck(uint8_t mask)
 }
 
 
+static void restore_deck_after_failure(void)
+{
+    if (!rebuild_deck())
+    {
+        clear_book();
+    }
+}
+
+
+static bool file_exists(const char * name)
+{
+    lfs_file_t file;
+
+    if (!wc_store_file_open_read(name, &file))
+    {
+        return false;
+    }
+
+    (void)wc_store_file_close(&file);
+    return true;
+}
+
+
 static bool file_nonempty(const char * name)
 {
     lfs_file_t file;
@@ -801,29 +876,41 @@ static bool file_nonempty(const char * name)
     }
 
     int32_t size = wc_store_file_size(&file);
-
     (void)wc_store_file_close(&file);
 
     return size > 0;
 }
 
 
-static bool slot_file_exists(uint8_t slot)
+static bool book_file_exists(uint16_t id)
 {
-    char name[16];
-
-    slot_name(slot, false, name, sizeof(name));
-    return file_nonempty(name);
+    char name[20];
+    book_name(id, false, name, sizeof(name));
+    return file_exists(name);
 }
 
 
-static uint8_t read_slot_word_count(uint8_t slot)
+static uint16_t find_free_book_id(void)
 {
-    char name[16];
+    for (uint32_t id = 0U; id <= WC_BOOK_ID_MAX; id++)
+    {
+        if (!book_file_exists((uint16_t)id))
+        {
+            return (uint16_t)id;
+        }
+    }
+
+    return 0xFFFFU;
+}
+
+
+static uint8_t read_book_word_count(uint16_t id)
+{
+    char name[20];
     uint8_t hdr[WC_BOOK_HEADER];
     lfs_file_t file;
 
-    slot_name(slot, false, name, sizeof(name));
+    book_name(id, false, name, sizeof(name));
 
     if (!wc_store_file_open_read(name, &file))
     {
@@ -863,43 +950,57 @@ static uint8_t read_slot_word_count(uint8_t slot)
 }
 
 
-static void read_slot_title(uint8_t slot, char * out, uint16_t out_size)
+static void count_dir_cb(const char * name, void * context)
 {
-    char name[16];
-    uint8_t buf[WC_BOOK_HEADER + WC_BOOK_TITLE_SCAN_MAX + 1U];
-    lfs_file_t file;
+    count_ctx_t * ctx = (count_ctx_t *)context;
+    uint16_t id;
+    bool temporary;
 
-    if (out_size > 0U)
+    if (parse_book_name(name, &id, &temporary) && !temporary)
     {
-        out[0] = '\0';
+        if (ctx->count < 0xFFFFU)
+        {
+            ctx->count++;
+        }
+    }
+}
+
+
+static uint16_t count_book_files(void)
+{
+    count_ctx_t ctx;
+    ctx.count = 0U;
+
+    if (!wc_store_dir_foreach(count_dir_cb, &ctx))
+    {
+        return 0U;
     }
 
-    slot_name(slot, false, name, sizeof(name));
+    return ctx.count;
+}
 
-    if (!wc_store_file_open_read(name, &file))
+
+static void list_dir_cb(const char * name, void * context)
+{
+    list_ctx_t * ctx = (list_ctx_t *)context;
+    uint16_t id;
+    bool temporary;
+
+    if (!parse_book_name(name, &id, &temporary) || temporary)
     {
         return;
     }
 
-    int got = wc_store_file_read(&file, buf, sizeof(buf));
-    (void)wc_store_file_close(&file);
-
-    if ((got < (int)WC_BOOK_HEADER) ||
-        (buf[0] != 'W') || (buf[1] != 'C') ||
-        (buf[2] != 'B') || (buf[3] != '1') ||
-        (get_u16(&buf[4]) != WC_BOOK_VERSION_TITLE))
+    if ((ctx->total >= ctx->offset) &&
+        (ctx->count < ctx->max_entries) &&
+        (ctx->count < WC_BOOK_LIST_PAGE_MAX))
     {
-        return;
+        ctx->ids[ctx->count++] = id;
     }
 
-    const uint8_t * title = &buf[WC_BOOK_HEADER];
-    const uint8_t * end = &buf[got];
-    const uint8_t * nul = memchr(title, 0, (size_t)(end - title));
-
-    if ((nul != NULL) && (out_size > 0U))
+    if (ctx->total < 0xFFFFU)
     {
-        (void)utf8_copy_trunc(out, out_size, (const char *)title,
-                              (uint32_t)(nul - title));
+        ctx->total++;
     }
 }
 
@@ -908,8 +1009,9 @@ void wc_book_init(void)
 {
     clear_book();
     m_upload_active = false;
-    m_slot_mask = 0U;
-    memset(m_slot_titles, 0, sizeof(m_slot_titles));
+    m_upload_id = 0U;
+    m_upload_expected = 0U;
+    m_upload_length = 0U;
 
     if (!wc_store_ready())
     {
@@ -917,65 +1019,33 @@ void wc_book_init(void)
         return;
     }
 
-    /* Migrate the legacy single-book file to slot 0. */
-    if (file_nonempty(WC_BOOK_LEGACY) && !slot_file_exists(0U))
+    /* Migrate the legacy single-book file to book0.bin. */
+    if (file_nonempty(WC_BOOK_LEGACY) && !book_file_exists(0U))
     {
         if (wc_store_rename_file(WC_BOOK_LEGACY, "book0.bin"))
         {
-            NRF_LOG_INFO("BOOK: migrated single-book file to slot 0.");
+            NRF_LOG_INFO("BOOK: migrated single-book file to book0.");
         }
     }
 
-    uint8_t mask = 0U;
+    uint16_t book_count = count_book_files();
 
-    for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
+    if ((book_count == 0U) || !rebuild_deck())
     {
-        if (!slot_file_exists(slot))
+        clear_book();
+        if (book_count == 0U)
         {
-            continue;
-        }
-
-        uint8_t candidate = (uint8_t)(mask | (1U << slot));
-
-        if (rebuild_deck(candidate))
-        {
-            mask = candidate;
+            NRF_LOG_INFO("BOOK: no uploaded books, using demo.");
         }
         else
         {
-            NRF_LOG_WARNING("BOOK: slot %u skipped (invalid or capacity).",
-                            (unsigned)slot);
+            NRF_LOG_ERROR("BOOK: failed to build merged deck, using demo.");
         }
-    }
-
-    m_slot_mask = mask;
-
-    if (mask == 0U)
-    {
-        clear_book();
-        NRF_LOG_INFO("BOOK: no uploaded books, using demo.");
         return;
-    }
-
-    if (!rebuild_deck(mask))
-    {
-        clear_book();
-        m_slot_mask = 0U;
-        NRF_LOG_ERROR("BOOK: failed to build merged deck, using demo.");
-        return;
-    }
-
-    for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
-    {
-        if ((mask & (1U << slot)) != 0U)
-        {
-            read_slot_title(slot, m_slot_titles[slot],
-                            (uint16_t)sizeof(m_slot_titles[slot]));
-        }
     }
 
     NRF_LOG_INFO("BOOK: merged %u book(s): %u words, %u glyphs.",
-                 (unsigned)popcount4(mask),
+                 (unsigned)count_book_files(),
                  (unsigned)m_book.count, (unsigned)m_font.count);
 }
 
@@ -999,26 +1069,27 @@ bool wc_book_begin_upload(uint16_t total_len)
         return false;
     }
 
-    uint8_t slot = 0U;
-
-    while ((slot < WC_BOOK_SLOT_COUNT) &&
-           ((m_slot_mask & (1U << slot)) != 0U))
+    if (!wc_store_can_store(total_len))
     {
-        slot++;
-    }
-
-    if (slot >= WC_BOOK_SLOT_COUNT)
-    {
-        NRF_LOG_WARNING("BOOK: no free slot for upload.");
+        NRF_LOG_WARNING("BOOK: insufficient filesystem space for %u bytes.",
+                        (unsigned)total_len);
         return false;
     }
 
-    m_upload_slot = slot;
+    uint16_t id = find_free_book_id();
+
+    if (id > WC_BOOK_ID_MAX)
+    {
+        NRF_LOG_WARNING("BOOK: no free book id.");
+        return false;
+    }
+
+    m_upload_id = id;
     m_upload_expected = total_len;
     m_upload_length = 0U;
     m_upload_active = true;
-    NRF_LOG_INFO("BOOK: upload slot %u begin, %u bytes.",
-                 (unsigned)slot, (unsigned)total_len);
+    NRF_LOG_INFO("BOOK: upload book%u begin, %u bytes.",
+                 (unsigned)id, (unsigned)total_len);
     return true;
 }
 
@@ -1055,6 +1126,7 @@ bool wc_book_finish_upload(void)
     }
 
     uint32_t started = app_timer_cnt_get();
+    uint16_t book_id = m_upload_id;
     m_upload_active = false;
     char title[WC_BOOK_TITLE_MAX + 1U];
 
@@ -1063,132 +1135,130 @@ bool wc_book_finish_upload(void)
                        title, (uint16_t)sizeof(title)))
     {
         NRF_LOG_ERROR("BOOK: package parse failed.");
-        if (m_slot_mask != 0U)
-        {
-            (void)rebuild_deck(m_slot_mask);
-        }
-        else
-        {
-            clear_book();
-        }
+        restore_deck_after_failure();
         return false;
     }
 
-    char tmp_name[16];
-    char slot_file[16];
-    slot_name(m_upload_slot, true, tmp_name, sizeof(tmp_name));
-    slot_name(m_upload_slot, false, slot_file, sizeof(slot_file));
+    char tmp_name[20];
+    char final_name[20];
+    book_name(book_id, true, tmp_name, sizeof(tmp_name));
+    book_name(book_id, false, final_name, sizeof(final_name));
 
     if (!wc_store_write_file(tmp_name, m_package, m_upload_length) ||
-        !wc_store_rename_file(tmp_name, slot_file))
+        !wc_store_rename_file(tmp_name, final_name))
     {
-        NRF_LOG_ERROR("BOOK: save slot %u failed.", (unsigned)m_upload_slot);
+        NRF_LOG_ERROR("BOOK: save book%u failed.", (unsigned)book_id);
         (void)wc_store_remove_file(tmp_name);
-        if (m_slot_mask != 0U)
-        {
-            (void)rebuild_deck(m_slot_mask);
-        }
-        else
-        {
-            clear_book();
-        }
+        restore_deck_after_failure();
         return false;
     }
 
-    uint8_t new_mask = (uint8_t)(m_slot_mask | (1U << m_upload_slot));
-
-    if (!rebuild_deck(new_mask))
+    if (!rebuild_deck())
     {
         NRF_LOG_ERROR("BOOK: merged capacity exceeded, rejecting upload.");
-        (void)wc_store_remove_file(slot_file);
-        if (m_slot_mask != 0U)
-        {
-            (void)rebuild_deck(m_slot_mask);
-        }
-        else
-        {
-            clear_book();
-        }
+        (void)wc_store_remove_file(final_name);
+        restore_deck_after_failure();
         return false;
     }
 
-    m_slot_mask = new_mask;
-    memcpy(m_slot_titles[m_upload_slot], title, sizeof(title));
-
     uint32_t elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), started);
-    NRF_LOG_INFO("BOOK: uploaded slot %u \"%s\", total %u words, %u glyphs (%u ms).",
-                 (unsigned)m_upload_slot, m_slot_titles[m_upload_slot],
+    (void)title;
+    NRF_LOG_INFO("BOOK: uploaded book%u, total %u words, %u glyphs (%u ms).",
+                 (unsigned)book_id,
                  (unsigned)m_book.count, (unsigned)m_font.count,
                  (unsigned)(((uint64_t)elapsed * 1000U) / APP_TIMER_TICKS(1000)));
     return true;
 }
 
 
-bool wc_book_delete(uint8_t slot)
+bool wc_book_delete(uint16_t id)
 {
-    if ((slot >= WC_BOOK_SLOT_COUNT) ||
-        ((m_slot_mask & (1U << slot)) == 0U))
+    char name[20];
+    book_name(id, false, name, sizeof(name));
+
+    if (!file_exists(name))
     {
         return false;
     }
-
-    char name[16];
-    slot_name(slot, false, name, sizeof(name));
 
     if (!wc_store_remove_file(name))
     {
-        NRF_LOG_ERROR("BOOK: delete slot %u failed.", (unsigned)slot);
+        NRF_LOG_ERROR("BOOK: delete book%u failed.", (unsigned)id);
         return false;
     }
 
-    uint8_t new_mask = (uint8_t)(m_slot_mask & (uint8_t)~(1U << slot));
-    m_slot_mask = new_mask;
-    memset(m_slot_titles[slot], 0, sizeof(m_slot_titles[slot]));
+    uint16_t remaining = count_book_files();
 
-    if (new_mask == 0U)
+    if (remaining == 0U)
     {
         clear_book();
-        NRF_LOG_INFO("BOOK: deleted slot %u, no books remain.", (unsigned)slot);
+        NRF_LOG_INFO("BOOK: deleted book%u, no books remain.", (unsigned)id);
     }
-    else if (!rebuild_deck(new_mask))
+    else if (!rebuild_deck())
     {
         NRF_LOG_ERROR("BOOK: rebuild after delete failed.");
         clear_book();
     }
     else
     {
-        NRF_LOG_INFO("BOOK: deleted slot %u, %u book(s), %u words.",
-                     (unsigned)slot,
-                     (unsigned)popcount4(new_mask),
+        NRF_LOG_INFO("BOOK: deleted book%u, %u book(s), %u words.",
+                     (unsigned)id, (unsigned)remaining,
                      (unsigned)m_book.count);
     }
     return true;
 }
 
 
-void wc_book_list(uint8_t * mask, uint8_t * word_counts)
+bool wc_book_list_page(uint16_t offset, uint8_t max_entries,
+                       uint16_t * total_count, uint8_t * page_count,
+                       wc_book_entry_t * entries)
 {
-    if (mask != NULL)
+    if (!wc_store_ready() || (entries == NULL))
     {
-        *mask = m_slot_mask;
+        return false;
     }
 
-    if (word_counts != NULL)
+    if (max_entries > WC_BOOK_LIST_PAGE_MAX)
     {
-        memset(word_counts, 0, WC_BOOK_SLOT_COUNT);
-
-        for (uint8_t slot = 0; slot < WC_BOOK_SLOT_COUNT; slot++)
-        {
-            if ((m_slot_mask & (1U << slot)) != 0U)
-            {
-                word_counts[slot] = read_slot_word_count(slot);
-            }
-        }
+        max_entries = (uint8_t)WC_BOOK_LIST_PAGE_MAX;
     }
+
+    list_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.offset = offset;
+    ctx.max_entries = max_entries;
+
+    if (!wc_store_dir_foreach(list_dir_cb, &ctx))
+    {
+        return false;
+    }
+
+    if (total_count != NULL)
+    {
+        *total_count = ctx.total;
+    }
+    if (page_count != NULL)
+    {
+        *page_count = ctx.count;
+    }
+
+    for (uint8_t i = 0U; i < ctx.count; i++)
+    {
+        entries[i].id = ctx.ids[i];
+        entries[i].word_count = read_book_word_count(ctx.ids[i]);
+    }
+
+    return true;
 }
 
 
-uint16_t wc_book_copy_title(uint8_t slot, char * out, uint16_t out_size)
+bool wc_book_has_id(uint16_t id)
+{
+    return book_file_exists(id);
+}
+
+
+uint16_t wc_book_copy_title(uint16_t id, char * out, uint16_t out_size)
 {
     if ((out == NULL) || (out_size == 0U))
     {
@@ -1197,14 +1267,39 @@ uint16_t wc_book_copy_title(uint8_t slot, char * out, uint16_t out_size)
 
     out[0] = '\0';
 
-    if ((slot >= WC_BOOK_SLOT_COUNT) ||
-        ((m_slot_mask & (1U << slot)) == 0U))
+    char name[20];
+    uint8_t buf[WC_BOOK_HEADER + WC_BOOK_TITLE_SCAN_MAX + 1U];
+    lfs_file_t file;
+
+    book_name(id, false, name, sizeof(name));
+
+    if (!wc_store_file_open_read(name, &file))
     {
         return 0U;
     }
 
-    return utf8_copy_trunc(out, out_size, m_slot_titles[slot],
-                           (uint32_t)strlen(m_slot_titles[slot]));
+    int got = wc_store_file_read(&file, buf, sizeof(buf));
+    (void)wc_store_file_close(&file);
+
+    if ((got < (int)WC_BOOK_HEADER) ||
+        (buf[0] != 'W') || (buf[1] != 'C') ||
+        (buf[2] != 'B') || (buf[3] != '1') ||
+        (get_u16(&buf[4]) != WC_BOOK_VERSION_TITLE))
+    {
+        return 0U;
+    }
+
+    const uint8_t * title = &buf[WC_BOOK_HEADER];
+    const uint8_t * end = &buf[got];
+    const uint8_t * nul = memchr(title, 0, (size_t)(end - title));
+
+    if (nul == NULL)
+    {
+        return 0U;
+    }
+
+    return utf8_copy_trunc(out, out_size, (const char *)title,
+                           (uint32_t)(nul - title));
 }
 
 
