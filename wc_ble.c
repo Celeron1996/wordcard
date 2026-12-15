@@ -12,6 +12,7 @@
 #include "wc_app.h"
 #include "wc_book.h"
 #include "wc_flash.h"
+#include "wc_media.h"
 
 #define WC_BLE_UUID_SERVICE     0x0001U
 #define WC_BLE_UUID_CMD         0x0002U
@@ -37,6 +38,10 @@
 #define WC_BLE_CMD_LIST_BOOKS        0x13U
 #define WC_BLE_CMD_DELETE_BOOK       0x15U
 #define WC_BLE_CMD_GET_BOOK_TITLE    0x16U
+#define WC_BLE_CMD_SS_IMAGE_BEGIN    0x20U
+#define WC_BLE_CMD_SS_IMAGE_END      0x21U
+#define WC_BLE_CMD_SS_IMAGE_DELETE   0x22U
+#define WC_BLE_CMD_MEDIA_ABORT       0x26U
 #define WC_BLE_CMD_DEBUG             0x7FU
 
 #define WC_BLE_RSP_FLAG         0x80U
@@ -338,7 +343,7 @@ static void process_command(void)
         {
             bool ok = false;
 
-            if (m_cmd_len >= 3U)
+            if ((m_cmd_len >= 3U) && !wc_media_upload_active())
             {
                 uint16_t total = (uint16_t)((uint16_t)m_cmd[1] |
                                             ((uint16_t)m_cmd[2] << 8));
@@ -408,6 +413,69 @@ static void process_command(void)
             {
                 wc_app_adopt_book(wc_book_active());
             }
+            break;
+        }
+
+        case WC_BLE_CMD_SS_IMAGE_BEGIN:
+        {
+            bool ok = false;
+
+            if ((m_cmd_len >= 3U) && !wc_book_upload_active() &&
+                !wc_media_upload_active())
+            {
+                uint16_t total = (uint16_t)((uint16_t)m_cmd[1] |
+                                            ((uint16_t)m_cmd[2] << 8));
+                ok = wc_media_begin_image(total);
+            }
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            send_response(response, 2U);
+            break;
+        }
+
+        case WC_BLE_CMD_SS_IMAGE_END:
+        {
+            bool ok = wc_media_finish_image();
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            send_response(response, 2U);
+
+            if (ok)
+            {
+                wc_app_media_changed();
+            }
+            NRF_LOG_INFO("BLE: screensaver image end %u.", (unsigned)ok);
+            break;
+        }
+
+        case WC_BLE_CMD_SS_IMAGE_DELETE:
+        {
+            bool ok = !wc_book_upload_active() && !wc_media_upload_active() &&
+                      wc_media_delete_image();
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            send_response(response, 2U);
+
+            if (ok)
+            {
+                wc_app_media_changed();
+            }
+            break;
+        }
+
+        case WC_BLE_CMD_MEDIA_ABORT:
+        {
+            if (wc_media_upload_active())
+            {
+                wc_media_abort_upload();
+            }
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_OK;
+            send_response(response, 2U);
             break;
         }
 
@@ -528,6 +596,10 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
             {
                 wc_book_abort_upload();
             }
+            if (wc_media_upload_active())
+            {
+                wc_media_abort_upload();
+            }
             m_conn_handle = BLE_CONN_HANDLE_INVALID;
             m_rsp_notify = false;
             m_progress_notify = false;
@@ -589,8 +661,16 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
             }
             else if ((p_write->handle == m_data_handle) && (p_write->offset == 0U))
             {
-                if (!wc_book_upload_active() ||
-                    !wc_book_append_chunk(p_write->data, p_write->len))
+                if (wc_media_upload_active())
+                {
+                    if (!wc_media_append_chunk(p_write->data, p_write->len))
+                    {
+                        NRF_LOG_ERROR("BLE: media data rejected.");
+                        wc_media_abort_upload();
+                    }
+                }
+                else if (!wc_book_upload_active() ||
+                         !wc_book_append_chunk(p_write->data, p_write->len))
                 {
                     NRF_LOG_ERROR("BLE: upload data rejected.");
                     wc_book_abort_upload();

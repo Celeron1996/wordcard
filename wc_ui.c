@@ -10,6 +10,8 @@
 
 #include "epd_mono.h"
 #include "wc_font.h"
+#include "wc_media.h"
+#include "wc_screensaver_default.h"
 
 #define UI_WIDTH        152
 #define UI_HEIGHT       152
@@ -291,16 +293,7 @@ static void draw_completion(const wc_app_t * app)
 }
 
 
-static void draw_screensaver(void)
-{
-    fill_rect(0, 0, UI_WIDTH, 3, EPD_MONO_BLACK);
-    fill_rect(0, UI_HEIGHT - 3, UI_WIDTH, 3, EPD_MONO_BLACK);
-
-    text_center(WC_FONT_LAT24, WC_FONT_LAT24, 44, "WordCard", EPD_MONO_BLACK);
-    text_center(WC_FONT_CN16, WC_FONT_CN16, 82, "休息一下", EPD_MONO_BLACK);
-    hline(48, 103, 108);
-    text_center(WC_FONT_CN12, WC_FONT_LAT12, 132, "按任意键唤醒", EPD_MONO_BLACK);
-}
+static bool m_was_screensaver;
 
 
 static void dwt_init(void)
@@ -321,6 +314,7 @@ static uint32_t dwt_ms_since(uint32_t start)
 
 void wc_ui_init(void)
 {
+    m_was_screensaver = false;
     dwt_init();
     epd_mono_init();
     epd_mono_prepare_partial();
@@ -336,9 +330,19 @@ void wc_ui_render(const wc_app_t * app)
 
     epd_mono_clear(EPD_MONO_WHITE);
 
+    bool custom_image = false;
+
     if (app->screensaver)
     {
-        draw_screensaver();
+        if (wc_media_draw_image())
+        {
+            custom_image = true;
+        }
+        else
+        {
+            epd_mono_clear(EPD_MONO_WHITE);
+            wc_media_draw_bitmap(wc_default_screensaver);
+        }
     }
     else
     {
@@ -359,16 +363,34 @@ void wc_ui_render(const wc_app_t * app)
 
     uint32_t draw_ms = dwt_ms_since(render_start);
     uint32_t start = DWT->CYCCNT;
-    bool full_refresh = epd_mono_show_partial();
+    bool full_refresh = (app->screensaver != m_was_screensaver);
+
+    if (full_refresh)
+    {
+        epd_mono_show_full();
+    }
+    else
+    {
+        epd_mono_show_partial();
+    }
+
+    m_was_screensaver = app->screensaver;
     uint32_t elapsed = dwt_ms_since(start);
 
-    NRF_LOG_INFO("UI: %s word %u/%u reveal=%u result=%d",
-                 app->screensaver ? "SCREENSAVER" :
-                 ((app->mode == WC_MODE_STUDY) ? "STUDY" : "BROWSE"),
-                 (unsigned)(app->index + 1U),
-                 (unsigned)app->book->count,
-                 (unsigned)app->revealed,
-                 (int)app->result);
+    if (app->screensaver)
+    {
+        NRF_LOG_INFO("UI: SCREENSAVER (%s image)",
+                     custom_image ? "custom" : "default");
+    }
+    else
+    {
+        NRF_LOG_INFO("UI: %s word %u/%u reveal=%u result=%d",
+                     (app->mode == WC_MODE_STUDY) ? "STUDY" : "BROWSE",
+                     (unsigned)(app->index + 1U),
+                     (unsigned)app->book->count,
+                     (unsigned)app->revealed,
+                     (int)app->result);
+    }
     uint32_t render_elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), render_ticks);
 
     NRF_LOG_INFO("UI: complete=%u, draw=%u ms %s=%u ms total=%u ms",

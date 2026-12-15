@@ -231,7 +231,7 @@ void wc_app_init(void)
         (stored_count == m_app.book->count))
     {
         memcpy(m_app.familiar, familiar, sizeof(m_app.familiar));
-        m_app.mode = (stored_mode == 0U) ? WC_MODE_STUDY : WC_MODE_BROWSE;
+        m_app.mode = (stored_mode == 1U) ? WC_MODE_BROWSE : WC_MODE_STUDY;
         m_app.index = stored_index;
 
         int16_t first = first_unfamiliar();
@@ -420,6 +420,15 @@ static void exit_screensaver(void)
     m_app.idle_seconds = 0;
     m_app.dirty = true;
     NRF_LOG_INFO("Screensaver exited.");
+}
+
+
+void wc_app_media_changed(void)
+{
+    if (m_app.screensaver)
+    {
+        m_app.dirty = true;
+    }
 }
 
 

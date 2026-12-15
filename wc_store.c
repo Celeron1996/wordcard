@@ -152,7 +152,7 @@ static bool parse_record(const uint8_t * record, bool * familiar,
 
     if ((stored_count == 0U) || (stored_count > max_words) ||
         (stored_count > WC_STORE_MAX_WORDS) || (stored_index >= stored_count) ||
-        (stored_mode > 1U))
+        (stored_mode > 2U))
     {
         return false;
     }

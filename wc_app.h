@@ -49,6 +49,7 @@ void wc_app_handle_button(wc_button_id_t id, wc_gesture_t gesture);
 
 /* Screensaver control. */
 void wc_app_enter_screensaver(void);
+void wc_app_media_changed(void);
 void wc_app_tick_1s(void);
 bool wc_app_set_screensaver_config(bool enabled, uint16_t timeout_s);
 void wc_app_get_screensaver_config(bool * enabled, uint16_t * timeout_s);
