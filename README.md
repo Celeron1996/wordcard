@@ -361,10 +361,10 @@ epd_sleep();                // 深度睡眠
 | `06` ENTER_SCREENSAVER | 无 | `86 00` |
 | `07` GET_SCREENSAVER | 无 | `87 00` + 开启/超时低/高 |
 | `08` SET_SCREENSAVER | 开启、超时低/高 | `88 00` 或 `88 01` |
-| `10` BEGIN_UPLOAD | 总长度低/高（检查文件系统容量并分配空闲书 ID） | `90 00` 或 `90 01` |
+| `10` BEGIN_UPLOAD | 总长度 u32 低..高（5 字节；兼容旧 3 字节 u16；检查容量并分配空闲书 ID） | `90 00` 或 `90 01` |
 | `11` END_UPLOAD | 无 | `91 00` 或 `91 01` |
 | `12` ABORT_UPLOAD | 无 | `92 00` |
-| `13` LIST_BOOKS | offset 低/高（可省略=0） | `93 00` + total 低/高 + offset 低/高 + n + n×(id 低/高、词数)，每页最多 4 条 |
+| `13` LIST_BOOKS | offset 低/高（可省略=0） | `93 00` + total 低/高 + offset 低/高 + n + n×(id 低/高、词数低/高)，每页最多 3 条 |
 | `15` DELETE_BOOK | 书 ID 低/高 | `95 00` 或 `95 01` |
 | `16` GET_BOOK_TITLE | 书 ID 低/高、offset | `96 00` + 总长度 + offset + 最多 16 字节标题分片；不存在返回 `96 01` |
 | `17` GET_STORAGE | 无 | `97 00` + total/used/free 各 u32 LE（free 为预留 LittleFS 3 块后的安全可写字节） |
@@ -383,15 +383,18 @@ epd_sleep();                // 深度睡眠
 LittleFS 内部 3 个块），APP 下载前先查询容量判断是否足够，固件接收时再 double check。
 
 `LIST_BOOKS(offset)` 分页返回：
-`93 00, total_lo, total_hi, offset_lo, offset_hi, n, n × (id_lo, id_hi, word_count)`，
-每页最多 4 本（响应不超过 20 字节）；APP 按 offset 翻页直到取完。
+`93 00, total_lo, total_hi, offset_lo, offset_hi, n, n × (id_lo, id_hi, word_count_lo, word_count_hi)`，
+每页最多 3 本（响应不超过 20 字节）；APP 按 offset 翻页直到取完。
 `GET_BOOK_TITLE(id, offset)` 和 `DELETE_BOOK(id)` 均使用 16 位书 ID。
-删除前者先通过分页列表获取所有书 ID，删除后重建合并词书；所有已存词书默认合并参与学习。
+删除前者先通过分页列表获取所有书 ID，删除后重建词书索引；所有已存词书默认合并参与学习。
 
-词书下载流程：`GET_STORAGE` 容量检查 → `BEGIN_UPLOAD(total)` → 通过 Data 特征发送原始包
+词书下载流程：`GET_STORAGE` 容量检查 → `BEGIN_UPLOAD(u32 total)` → 通过 Data 特征发送原始包
 （MTU 协商后每包最多 240 字节，write with response，40 ms 间隔）→ `END_UPLOAD`。
-固件把包保存为 `book<id>.bin`，并把所有已存词书合并成一份总词书（背单词 / 刷词共用）。
-当前合并上限仍为：总词数 128、总字形 512、合并包 16 KB；超出时拒绝上传并保留原词书。
+固件把 Data 数据经 RAM 环形缓冲流式写入 LittleFS 临时文件，`END_UPLOAD` 时按 WCB 格式
+流式校验并重命名成 `book<id>.bin`，不再把整本书缓存在 RAM，也不再限制单本 32 词 / 256 字形 / 16KB。
+运行时单词按需从各词书文件流式读取；字形建立轻量码点索引（2048 项）并按需从 Flash 读取点阵。
+当前 RAM 索引支持的上限：总词数 8192、不同字形数 2048；单词/音标/释义字段分别限制为
+63/63/255 字节（UTF-8，超出由 APP 截断）。超出时拒绝上传并保留原词书。
 上传或删除词书后重置学习进度。
 
 Flash 容量按 JEDEC ID 自动识别：W25Q16 为 2 MB（512 块），W25Q128 为 16 MB（4096 块），
@@ -425,12 +428,13 @@ version 1。`GET_BOOK_TITLE` 返回标题分片，APP 按 offset 依次请求并
   逻辑坐标左上角为 (0,0)。固件写屏时会按 `EPD_MONO_MIRROR_X` 处理镜像。
 - 进入/退出屏保时各执行一次全刷（约 1935 ms），其余更新为局部刷新。
 
-当前限制：最多 32 个词、256 个 16×16 中文字形、包大小 16 KB。APP 需为释义中
-出现的汉字生成 16×16 点阵；英文/音标仍使用固件内置 Latin 字体。
+APP 需为释义中出现的汉字生成 16×16 点阵；英文/音标仍使用固件内置 Latin 字体。
 
-Progress 负载 20 字节：词数、当前序号、模式、熟悉位图 16 字节（最多 128 词）、状态字节。
-状态字节 bit0=屏保中，bit1=自动屏保开启。`GET_PROGRESS` 返回 `82 00` 并通过 Progress 通知发送上述 20 字节。
-Info 负载 7 字节：协议版本、词数、当前序号+1、模式、熟悉数、Flash KB 高/低。
+Progress 负载 10 字节（协议版本 2）：`[version=2, count u16 LE, index u16 LE, mode, familiar_count u16 LE, status, reserved]`。
+状态字节 bit0=屏保中，bit1=自动屏保开启。`GET_PROGRESS` 返回 `82 00` 并通过 Progress 通知发送上述 10 字节。
+Info 负载 10 字节（协议版本 2）：`[version=2, count u16 LE, index+1 u16 LE, mode, familiar_count u16 LE, flash_kb u16 LE]`。
+熟悉位图通过 `SET_FAMILIAR(index u16, value)` 与进度文件（WCP1 版本 2，位图紧跟在 12 字节头后）同步；
+旧版 WCP1 v1（128 词布尔数组）在读取时自动兼容转换。
 
 使用前先订阅 Response 和 Progress 的通知。手机 nRF Connect 已验证服务发现、
 Progress 通知、GET_INFO、屏保控制和熟悉标记；Windows BLE 客户端在服务发现阶段
@@ -477,8 +481,11 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 当前词卡 UI + LittleFS + BLE 固件：Code = 49,312 B，RO-data = 34,672 B，
-  RW-data = 396 B，ZI-data = 44,988 B（应用 RAM 起点 0x20002548）
+- 当前词卡 UI + LittleFS + BLE 固件：Code = 50,776 B，RO-data = 34,744 B，
+  RW-data = 428 B，ZI-data = 50,116 B（应用 RAM 起点 0x20002548，剩余约 5.4 KB）
+- 流式大词书验证：上传 29918 字节（1000 词 / 50 字形，超过旧 16KB/32 词限制）成功，
+  校验+重命名+重建索引共约 317 ms；`GET_INFO` 返回词数 1000（版本 2 格式），
+  UI 显示 `STUDY word 1/1000`，按需读词/字形渲染正常；历史 10 本旧词书流式合并为 80 词
 - 默认屏保图片固化显示、自定义图片上传/保存/覆盖、删除自定义后回退默认图片已完成自动化验证
 - 屏幕刷新策略：进入屏保、退出屏保全刷（约 1935 ms），其余局部刷新；已取消周期性自动全刷
 - 备忘录功能已移除，旧 memo 文件会在启动时清理

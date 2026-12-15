@@ -237,6 +237,7 @@ int main(void)
         }
 
         wc_ble_process();
+        wc_book_process_upload();
 
         while (wc_button_get_event(&event))
         {
@@ -248,7 +249,7 @@ int main(void)
             wc_app_handle_button(event.id, event.gesture);
         }
 
-        if (wc_app_take_dirty())
+        if (!wc_book_upload_active() && wc_app_take_dirty())
         {
             wc_ui_render(wc_app_state());
             wc_ble_notify_progress();

@@ -20,8 +20,13 @@ typedef enum
 
 uint8_t wc_font_line_height(wc_font_id_t font);
 
-/** Install an optional CN16 glyph overlay (uploaded wordbook atlas). */
-void wc_font_set_cn16_overlay(const wc_font_t * font);
+/** Resolver callback for uploaded CN16 glyphs (streamed on demand). */
+typedef bool (*wc_font_glyph_resolver_t)(uint32_t codepoint,
+                                         bool need_bitmap,
+                                         wc_glyph_t * glyph,
+                                         const uint8_t ** bitmap);
+
+void wc_font_set_cn16_resolver(wc_font_glyph_resolver_t resolver);
 
 /** Width in pixels of a UTF-8 string drawn with the given CJK/Latin fonts. */
 uint16_t wc_font_text_width(wc_font_id_t cjk_font, wc_font_id_t latin_font, const char * text);

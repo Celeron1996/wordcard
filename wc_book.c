@@ -16,8 +16,11 @@
 #define WC_BOOK_TITLE_SCAN_MAX 256U
 #define WC_BOOK_ID_MAX         0xFFFEU
 
-#define WC_STREAM_BUF_SIZE     64U
+#define WC_STREAM_BUF_SIZE     128U
 #define WC_GLYPH_MAX_BYTES     128U /* 32x32 1bpp */
+
+#define WC_BOOK_RING_SIZE      1024U
+#define WC_BOOK_RING_MASK      (WC_BOOK_RING_SIZE - 1U)
 
 typedef struct
 {
@@ -25,6 +28,7 @@ typedef struct
     uint8_t    buf[WC_STREAM_BUF_SIZE];
     uint32_t   buf_pos;
     uint32_t   buf_len;
+    uint32_t   consumed;
     bool       open;
 } book_stream_t;
 
@@ -45,20 +49,6 @@ typedef struct
 
 typedef struct
 {
-    uint32_t pos;
-    uint16_t total_words;
-    bool     ok;
-} words_build_ctx_t;
-
-typedef struct
-{
-    uint32_t pos;
-    uint16_t total_glyphs;
-    bool     ok;
-} glyphs_build_ctx_t;
-
-typedef struct
-{
     uint16_t offset;
     uint8_t  max_entries;
     uint8_t  count;
@@ -71,17 +61,64 @@ typedef struct
     uint16_t count;
 } count_ctx_t;
 
-static uint8_t m_package[WC_BOOK_MAX_PACKAGE];
-static wc_word_t m_words[WC_BOOK_MAX_TOTAL_WORDS];
-static wc_glyph_t m_glyphs[WC_BOOK_MAX_TOTAL_GLYPHS];
+typedef struct
+{
+    bool          ok;
+    uint16_t      total_words;
+    uint16_t      glyph_count;
+    book_stream_t stream;
+} deck_build_ctx_t;
+
+typedef struct
+{
+    uint16_t      target;
+    uint16_t      base;
+    bool          found;
+    uint16_t      book_id;
+    uint16_t      book_words;
+    uint16_t      local_index;
+    uint32_t      next_offset;
+    book_stream_t stream;
+} word_scan_ctx_t;
+
 static wc_wordbook_t m_book;
-static wc_font_t m_font;
+static uint16_t m_total_words;
+static uint16_t m_glyph_count;
 static bool m_uploaded;
 
+static uint32_t m_glyph_cp[WC_BOOK_MAX_TOTAL_GLYPHS];
+static uint32_t m_glyph_off[WC_BOOK_MAX_TOTAL_GLYPHS];
+static uint16_t m_glyph_book[WC_BOOK_MAX_TOTAL_GLYPHS];
+static uint8_t  m_glyph_w[WC_BOOK_MAX_TOTAL_GLYPHS];
+static uint8_t  m_glyph_h[WC_BOOK_MAX_TOTAL_GLYPHS];
+static uint8_t  m_glyph_adv[WC_BOOK_MAX_TOTAL_GLYPHS];
+static uint8_t  m_glyph_bitmap[WC_GLYPH_MAX_BYTES];
+
+static char m_word_text[WC_BOOK_WORD_MAX_LEN + 1U];
+static char m_phonetic_text[WC_BOOK_PHONETIC_MAX_LEN + 1U];
+static char m_meaning_text[WC_BOOK_MEANING_MAX_LEN + 1U];
+static wc_word_t m_word_cache;
+static bool m_word_cache_valid;
+static uint16_t m_cached_index;
+static uint16_t m_cached_book_id;
+static uint16_t m_cached_book_words;
+static uint16_t m_cached_local_index;
+static uint32_t m_cached_next_offset;
+
+static uint8_t m_upload_ring[WC_BOOK_RING_SIZE];
+static volatile uint16_t m_ring_head;
+static volatile uint16_t m_ring_tail;
+static volatile bool m_upload_abort_req;
+static lfs_file_t m_upload_file;
+static bool m_upload_file_open;
 static bool m_upload_active;
+static bool m_upload_error;
 static uint16_t m_upload_id;
-static uint16_t m_upload_expected;
-static uint16_t m_upload_length;
+static uint32_t m_upload_expected;
+static uint32_t m_upload_queued;
+static uint32_t m_upload_written;
+static char m_upload_tmp[20];
+static char m_upload_final[20];
 
 
 static uint16_t get_u16(const uint8_t * p)
@@ -97,19 +134,60 @@ static uint32_t get_u32(const uint8_t * p)
 }
 
 
-static void put_u16(uint8_t * p, uint16_t value)
+static uint16_t utf8_copy_trunc(char * dst, uint16_t dst_size,
+                                const char * src, uint32_t src_len)
 {
-    p[0] = (uint8_t)value;
-    p[1] = (uint8_t)(value >> 8);
-}
+    uint32_t i = 0;
+    uint32_t o = 0;
 
+    if ((dst == NULL) || (dst_size == 0U))
+    {
+        return 0U;
+    }
 
-static void put_u32(uint8_t * p, uint32_t value)
-{
-    p[0] = (uint8_t)value;
-    p[1] = (uint8_t)(value >> 8);
-    p[2] = (uint8_t)(value >> 16);
-    p[3] = (uint8_t)(value >> 24);
+    while (i < src_len)
+    {
+        uint8_t c = (uint8_t)src[i];
+        uint32_t char_len;
+
+        if (c < 0x80U)
+        {
+            char_len = 1U;
+        }
+        else if ((c & 0xE0U) == 0xC0U)
+        {
+            char_len = 2U;
+        }
+        else if ((c & 0xF0U) == 0xE0U)
+        {
+            char_len = 3U;
+        }
+        else if ((c & 0xF8U) == 0xF0U)
+        {
+            char_len = 4U;
+        }
+        else
+        {
+            char_len = 1U;
+        }
+
+        if (char_len > (src_len - i))
+        {
+            char_len = src_len - i;
+        }
+
+        if ((o + char_len) > (uint32_t)(dst_size - 1U))
+        {
+            break;
+        }
+
+        memcpy(&dst[o], &src[i], char_len);
+        o += char_len;
+        i += char_len;
+    }
+
+    dst[o] = '\0';
+    return (uint16_t)o;
 }
 
 
@@ -181,214 +259,20 @@ static bool parse_book_name(const char * name, uint16_t * id_out,
 }
 
 
-static uint16_t utf8_copy_trunc(char * dst, uint16_t dst_size,
-                                const char * src, uint32_t src_len)
+static void clear_cache(void)
 {
-    uint32_t i = 0;
-    uint32_t o = 0;
-
-    if ((dst == NULL) || (dst_size == 0U))
-    {
-        return 0U;
-    }
-
-    while (i < src_len)
-    {
-        uint8_t c = (uint8_t)src[i];
-        uint32_t char_len;
-
-        if (c < 0x80U)
-        {
-            char_len = 1U;
-        }
-        else if ((c & 0xE0U) == 0xC0U)
-        {
-            char_len = 2U;
-        }
-        else if ((c & 0xF0U) == 0xE0U)
-        {
-            char_len = 3U;
-        }
-        else if ((c & 0xF8U) == 0xF0U)
-        {
-            char_len = 4U;
-        }
-        else
-        {
-            char_len = 1U;
-        }
-
-        if (char_len > (src_len - i))
-        {
-            char_len = src_len - i;
-        }
-
-        if ((o + char_len) > (uint32_t)(dst_size - 1U))
-        {
-            break;
-        }
-
-        memcpy(&dst[o], &src[i], char_len);
-        o += char_len;
-        i += char_len;
-    }
-
-    dst[o] = '\0';
-    return (uint16_t)o;
-}
-
-
-static bool parse_package(uint32_t length, uint16_t max_words,
-                          uint16_t max_glyphs, char * title_out,
-                          uint16_t title_out_size)
-{
-    if (title_out != NULL)
-    {
-        title_out[0] = '\0';
-    }
-
-    if (length < WC_BOOK_HEADER)
-    {
-        return false;
-    }
-
-    if ((m_package[0] != 'W') || (m_package[1] != 'C') ||
-        (m_package[2] != 'B') || (m_package[3] != '1'))
-    {
-        return false;
-    }
-
-    uint16_t version = get_u16(&m_package[4]);
-
-    if ((version != WC_BOOK_VERSION_BASIC) &&
-        (version != WC_BOOK_VERSION_TITLE))
-    {
-        return false;
-    }
-
-    uint16_t word_count = get_u16(&m_package[6]);
-    uint16_t glyph_count = get_u16(&m_package[8]);
-
-    if ((word_count == 0U) || (word_count > max_words) ||
-        (glyph_count > max_glyphs))
-    {
-        return false;
-    }
-
-    const uint8_t * p = &m_package[WC_BOOK_HEADER];
-    const uint8_t * end = &m_package[length];
-
-    if (version == WC_BOOK_VERSION_TITLE)
-    {
-        const uint8_t * nul = memchr(p, 0, (size_t)(end - p));
-
-        if (nul == NULL)
-        {
-            return false;
-        }
-
-        if ((title_out != NULL) && (title_out_size > 0U))
-        {
-            (void)utf8_copy_trunc(title_out, title_out_size,
-                                  (const char *)p,
-                                  (uint32_t)(nul - p));
-        }
-
-        p = nul + 1;
-    }
-
-    for (uint16_t i = 0; i < word_count; i++)
-    {
-        const char * fields[3];
-
-        for (uint8_t field = 0; field < 3U; field++)
-        {
-            if (p >= end)
-            {
-                return false;
-            }
-
-            const uint8_t * nul = memchr(p, 0, (size_t)(end - p));
-
-            if (nul == NULL)
-            {
-                return false;
-            }
-
-            fields[field] = (const char *)p;
-            p = nul + 1;
-        }
-
-        if ((fields[0][0] == '\0') || (fields[2][0] == '\0'))
-        {
-            return false;
-        }
-
-        m_words[i].word = fields[0];
-        m_words[i].phonetic = fields[1];
-        m_words[i].meaning = fields[2];
-    }
-
-    uint32_t previous_cp = 0;
-
-    for (uint16_t i = 0; i < glyph_count; i++)
-    {
-        if ((uint32_t)(end - p) < 8U)
-        {
-            return false;
-        }
-
-        uint32_t cp = get_u32(p);
-        uint8_t width = p[4];
-        uint8_t height = p[5];
-        uint8_t advance = p[6];
-
-        if ((cp == 0U) || (cp <= previous_cp) ||
-            (width == 0U) || (height == 0U) ||
-            (width > 32U) || (height > 32U) || (advance == 0U))
-        {
-            return false;
-        }
-
-        uint32_t bitmap_size = (uint32_t)((width + 7U) / 8U) * height;
-
-        if ((uint32_t)(end - p - 8) < bitmap_size)
-        {
-            return false;
-        }
-
-        uint32_t offset = (uint32_t)((p + 8) - m_package);
-
-        if (offset > 0xFFFFU)
-        {
-            return false;
-        }
-
-        m_glyphs[i].codepoint = cp;
-        m_glyphs[i].width = width;
-        m_glyphs[i].height = height;
-        m_glyphs[i].advance = advance;
-        m_glyphs[i].offset = (uint16_t)offset;
-        previous_cp = cp;
-        p += 8U + bitmap_size;
-    }
-
-    m_book.title = "Uploaded";
-    m_book.words = m_words;
-    m_book.count = word_count;
-
-    m_font.glyphs = m_glyphs;
-    m_font.count = glyph_count;
-    m_font.bitmap = m_package;
-
-    return true;
+    m_word_cache_valid = false;
 }
 
 
 static void clear_book(void)
 {
     m_uploaded = false;
-    wc_font_set_cn16_overlay(NULL);
+    m_total_words = 0U;
+    m_glyph_count = 0U;
+    m_book.words = NULL;
+    m_book.count = 0U;
+    clear_cache();
 }
 
 
@@ -447,9 +331,24 @@ static bool stream_read(book_stream_t * s, void * dst, uint32_t len)
         memcpy(out, &s->buf[s->buf_pos], take);
         out += take;
         s->buf_pos += take;
+        s->consumed += take;
         len -= take;
     }
 
+    return true;
+}
+
+
+static bool stream_seek(book_stream_t * s, uint32_t offset)
+{
+    if (!s->open || !wc_store_file_seek(&s->file, offset))
+    {
+        return false;
+    }
+
+    s->buf_pos = 0U;
+    s->buf_len = 0U;
+    s->consumed = offset;
     return true;
 }
 
@@ -501,51 +400,14 @@ static bool read_book_header(book_stream_t * s, book_header_t * header)
     uint16_t words = get_u16(&hdr[6]);
     uint16_t glyphs = get_u16(&hdr[8]);
 
-    if ((words == 0U) || (words > WC_BOOK_MAX_WORDS) ||
-        (glyphs > WC_BOOK_MAX_GLYPHS))
+    if ((words == 0U) || (words > WC_BOOK_MAX_TOTAL_WORDS) ||
+        (glyphs > WC_BOOK_MAX_TOTAL_GLYPHS))
     {
         return false;
     }
 
     header->word_count = words;
     header->glyph_count = glyphs;
-    return true;
-}
-
-
-static bool copy_field_to_package(book_stream_t * s, uint32_t * out_pos,
-                                  bool * nonempty)
-{
-    bool any = false;
-
-    for (;;)
-    {
-        uint8_t byte;
-
-        if (!stream_read(s, &byte, 1U))
-        {
-            return false;
-        }
-
-        if (*out_pos >= WC_BOOK_MAX_PACKAGE)
-        {
-            return false;
-        }
-
-        m_package[(*out_pos)++] = byte;
-
-        if (byte == 0U)
-        {
-            break;
-        }
-
-        any = true;
-    }
-
-    if (nonempty != NULL)
-    {
-        *nonempty = any;
-    }
     return true;
 }
 
@@ -566,6 +428,80 @@ static bool skip_field(book_stream_t * s)
             return true;
         }
     }
+}
+
+
+static bool stream_read_field(book_stream_t * s, char * dst,
+                              uint32_t max_len, bool * nonempty)
+{
+    uint32_t len = 0U;
+    bool any = false;
+
+    for (;;)
+    {
+        uint8_t byte;
+
+        if (!stream_read(s, &byte, 1U))
+        {
+            return false;
+        }
+
+        if (byte == 0U)
+        {
+            break;
+        }
+
+        if (len >= max_len)
+        {
+            return false;
+        }
+
+        dst[len++] = (char)byte;
+        any = true;
+    }
+
+    dst[len] = '\0';
+    if (nonempty != NULL)
+    {
+        *nonempty = any;
+    }
+    return true;
+}
+
+
+static bool stream_validate_field(book_stream_t * s, uint32_t max_len,
+                                  bool * nonempty)
+{
+    uint32_t len = 0U;
+    bool any = false;
+
+    for (;;)
+    {
+        uint8_t byte;
+
+        if (!stream_read(s, &byte, 1U))
+        {
+            return false;
+        }
+
+        if (byte == 0U)
+        {
+            break;
+        }
+
+        if (len >= max_len)
+        {
+            return false;
+        }
+        len++;
+        any = true;
+    }
+
+    if (nonempty != NULL)
+    {
+        *nonempty = any;
+    }
+    return true;
 }
 
 
@@ -599,63 +535,95 @@ static bool read_glyph_header(book_stream_t * s, glyph_cursor_t * cursor)
 }
 
 
-static void words_dir_cb(const char * name, void * context)
+static bool validate_book_file(const char * name, uint16_t * word_count_out,
+                               uint16_t * glyph_count_out)
 {
-    words_build_ctx_t * ctx = (words_build_ctx_t *)context;
-    uint16_t id;
-    bool temporary;
+    book_stream_t stream;
 
-    if (!ctx->ok || !parse_book_name(name, &id, &temporary) || temporary)
+    if (!stream_open(&stream, name))
     {
-        return;
+        return false;
     }
 
-    book_stream_t stream;
+    int32_t file_size = wc_store_file_size(&stream.file);
     book_header_t header;
 
-    if (!stream_open(&stream, name) ||
+    if ((file_size < (int32_t)WC_BOOK_HEADER) ||
         !read_book_header(&stream, &header))
     {
-        ctx->ok = false;
         stream_close(&stream);
-        return;
+        return false;
     }
 
-    for (uint16_t w = 0; (w < header.word_count) && ctx->ok; w++)
+    for (uint16_t w = 0U; w < header.word_count; w++)
     {
-        bool nonempty[3] = { false, false, false };
+        bool nonempty;
 
-        for (uint8_t field = 0; field < 3U; field++)
+        if (!stream_validate_field(&stream, WC_BOOK_WORD_MAX_LEN, &nonempty) ||
+            !nonempty)
         {
-            if (!copy_field_to_package(&stream, &ctx->pos, &nonempty[field]))
-            {
-                ctx->ok = false;
-                break;
-            }
+            stream_close(&stream);
+            return false;
         }
 
-        if (!nonempty[0] || !nonempty[2])
+        if (!stream_validate_field(&stream, WC_BOOK_PHONETIC_MAX_LEN,
+                                   &nonempty))
         {
-            ctx->ok = false;
-            break;
+            stream_close(&stream);
+            return false;
         }
 
-        ctx->total_words++;
-
-        if (ctx->total_words > WC_BOOK_MAX_TOTAL_WORDS)
+        if (!stream_validate_field(&stream, WC_BOOK_MEANING_MAX_LEN, &nonempty) ||
+            !nonempty)
         {
-            ctx->ok = false;
-            break;
+            stream_close(&stream);
+            return false;
+        }
+    }
+
+    uint32_t previous_cp = 0U;
+
+    for (uint16_t g = 0U; g < header.glyph_count; g++)
+    {
+        glyph_cursor_t cursor;
+        uint32_t header_offset = stream.consumed;
+
+        if (!read_glyph_header(&stream, &cursor) ||
+            (cursor.cp <= previous_cp) ||
+            ((uint64_t)header_offset + 8U + cursor.bitmap_size >
+             (uint64_t)file_size))
+        {
+            stream_close(&stream);
+            return false;
+        }
+
+        previous_cp = cursor.cp;
+
+        if (!stream_seek(&stream,
+                         header_offset + 8U + cursor.bitmap_size))
+        {
+            stream_close(&stream);
+            return false;
         }
     }
 
     stream_close(&stream);
+
+    if (word_count_out != NULL)
+    {
+        *word_count_out = header.word_count;
+    }
+    if (glyph_count_out != NULL)
+    {
+        *glyph_count_out = header.glyph_count;
+    }
+    return true;
 }
 
 
-static void glyphs_dir_cb(const char * name, void * context)
+static void deck_dir_cb(const char * name, void * context)
 {
-    glyphs_build_ctx_t * ctx = (glyphs_build_ctx_t *)context;
+    deck_build_ctx_t * ctx = (deck_build_ctx_t *)context;
     uint16_t id;
     bool temporary;
 
@@ -664,191 +632,394 @@ static void glyphs_dir_cb(const char * name, void * context)
         return;
     }
 
-    book_stream_t stream;
+    if (!stream_open(&ctx->stream, name))
+    {
+        return; /* Skip unreadable file. */
+    }
+
     book_header_t header;
 
-    if (!stream_open(&stream, name) ||
-        !read_book_header(&stream, &header))
+    if (!read_book_header(&ctx->stream, &header))
+    {
+        stream_close(&ctx->stream);
+        return; /* Skip invalid file. */
+    }
+
+    if ((uint32_t)ctx->total_words + header.word_count >
+        WC_BOOK_MAX_TOTAL_WORDS)
     {
         ctx->ok = false;
-        stream_close(&stream);
+        stream_close(&ctx->stream);
         return;
     }
+    ctx->total_words = (uint16_t)(ctx->total_words + header.word_count);
 
     if (header.glyph_count == 0U)
     {
-        stream_close(&stream);
+        stream_close(&ctx->stream);
         return;
     }
 
+    int32_t file_size = wc_store_file_size(&ctx->stream.file);
     bool ok = true;
 
-    for (uint16_t w = 0; ok && (w < header.word_count); w++)
+    for (uint16_t w = 0U; ok && (w < header.word_count); w++)
     {
-        for (uint8_t field = 0; ok && (field < 3U); field++)
+        for (uint8_t field = 0U; ok && (field < 3U); field++)
         {
-            ok = skip_field(&stream);
+            ok = skip_field(&ctx->stream);
         }
     }
 
-    uint32_t previous_cp = 0;
+    uint32_t previous_cp = 0U;
 
-    for (uint16_t g = 0; ok && (g < header.glyph_count); g++)
+    for (uint16_t g = 0U; ok && (g < header.glyph_count); g++)
     {
+        uint32_t header_offset = ctx->stream.consumed;
         glyph_cursor_t cursor;
 
-        if (!read_glyph_header(&stream, &cursor) ||
-            (cursor.cp <= previous_cp))
+        if (!read_glyph_header(&ctx->stream, &cursor) ||
+            (cursor.cp <= previous_cp) ||
+            ((uint64_t)header_offset + 8U + cursor.bitmap_size >
+             (uint64_t)file_size))
         {
             ok = false;
             break;
         }
         previous_cp = cursor.cp;
 
-        uint8_t bitmap[WC_GLYPH_MAX_BYTES];
-
-        if (!stream_read(&stream, bitmap, cursor.bitmap_size))
+        if (!stream_seek(&ctx->stream,
+                         header_offset + 8U + cursor.bitmap_size))
         {
             ok = false;
             break;
         }
 
-        uint16_t idx = 0U;
+        uint16_t lo = 0U;
+        uint16_t hi = ctx->glyph_count;
 
-        while ((idx < ctx->total_glyphs) &&
-               (m_glyphs[idx].codepoint < cursor.cp))
+        while (lo < hi)
         {
-            idx++;
-        }
+            uint16_t mid = (uint16_t)(lo + (hi - lo) / 2U);
 
-        if ((idx < ctx->total_glyphs) &&
-            (m_glyphs[idx].codepoint == cursor.cp))
-        {
-            continue; /* Duplicate glyph: keep the first copy. */
-        }
-
-        uint32_t glyph_size = 8U + cursor.bitmap_size;
-
-        if (((uint64_t)ctx->pos + glyph_size > WC_BOOK_MAX_PACKAGE) ||
-            (ctx->total_glyphs >= WC_BOOK_MAX_TOTAL_GLYPHS))
-        {
-            ok = false;
-            break;
-        }
-
-        uint32_t insert_offset = (idx < ctx->total_glyphs)
-                                 ? (uint32_t)m_glyphs[idx].offset
-                                 : ctx->pos;
-        uint32_t tail = ctx->pos - insert_offset;
-
-        if (tail > 0U)
-        {
-            memmove(&m_package[insert_offset + glyph_size],
-                    &m_package[insert_offset], tail);
-        }
-
-        put_u32(&m_package[insert_offset], cursor.cp);
-        m_package[insert_offset + 4U] = cursor.width;
-        m_package[insert_offset + 5U] = cursor.height;
-        m_package[insert_offset + 6U] = cursor.advance;
-        m_package[insert_offset + 7U] = 0U;
-        memcpy(&m_package[insert_offset + 8U], bitmap, cursor.bitmap_size);
-
-        if (idx < ctx->total_glyphs)
-        {
-            memmove(&m_glyphs[idx + 1U], &m_glyphs[idx],
-                    (size_t)(ctx->total_glyphs - idx) * sizeof(m_glyphs[0]));
-
-            for (uint16_t j = (uint16_t)(idx + 1U);
-                 j <= ctx->total_glyphs; j++)
+            if (m_glyph_cp[mid] < cursor.cp)
             {
-                m_glyphs[j].offset =
-                    (uint16_t)(m_glyphs[j].offset + glyph_size);
+                lo = (uint16_t)(mid + 1U);
+            }
+            else
+            {
+                hi = mid;
             }
         }
 
-        m_glyphs[idx].codepoint = cursor.cp;
-        m_glyphs[idx].width = cursor.width;
-        m_glyphs[idx].height = cursor.height;
-        m_glyphs[idx].advance = cursor.advance;
-        m_glyphs[idx].offset = (uint16_t)insert_offset;
-        ctx->pos += glyph_size;
-        ctx->total_glyphs++;
+        if ((lo < ctx->glyph_count) && (m_glyph_cp[lo] == cursor.cp))
+        {
+            continue; /* Duplicate glyph: keep first copy. */
+        }
+
+        if (ctx->glyph_count >= WC_BOOK_MAX_TOTAL_GLYPHS)
+        {
+            ok = false;
+            break;
+        }
+
+        for (uint16_t j = ctx->glyph_count; j > lo; j--)
+        {
+            m_glyph_cp[j] = m_glyph_cp[j - 1U];
+            m_glyph_off[j] = m_glyph_off[j - 1U];
+            m_glyph_book[j] = m_glyph_book[j - 1U];
+            m_glyph_w[j] = m_glyph_w[j - 1U];
+            m_glyph_h[j] = m_glyph_h[j - 1U];
+            m_glyph_adv[j] = m_glyph_adv[j - 1U];
+        }
+
+        m_glyph_cp[lo] = cursor.cp;
+        m_glyph_off[lo] = header_offset;
+        m_glyph_book[lo] = id;
+        m_glyph_w[lo] = cursor.width;
+        m_glyph_h[lo] = cursor.height;
+        m_glyph_adv[lo] = cursor.advance;
+        ctx->glyph_count++;
     }
 
     if (!ok)
     {
         ctx->ok = false;
     }
-    stream_close(&stream);
+    stream_close(&ctx->stream);
 }
 
 
-static bool build_merged_package(uint32_t * out_len)
+static bool build_deck(void)
 {
-    words_build_ctx_t words_ctx;
-    words_ctx.pos = WC_BOOK_HEADER;
-    words_ctx.total_words = 0U;
-    words_ctx.ok = true;
+    m_total_words = 0U;
+    m_glyph_count = 0U;
+    m_uploaded = false;
+    m_book.words = NULL;
+    m_book.count = 0U;
+    clear_cache();
 
-    if (!wc_store_dir_foreach(words_dir_cb, &words_ctx) ||
-        !words_ctx.ok || (words_ctx.total_words == 0U))
-    {
-        return false;
-    }
+    deck_build_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.ok = true;
 
-    glyphs_build_ctx_t glyphs_ctx;
-    glyphs_ctx.pos = words_ctx.pos;
-    glyphs_ctx.total_glyphs = 0U;
-    glyphs_ctx.ok = true;
-
-    if (!wc_store_dir_foreach(glyphs_dir_cb, &glyphs_ctx) ||
-        !glyphs_ctx.ok)
-    {
-        return false;
-    }
-
-    m_package[0] = 'W';
-    m_package[1] = 'C';
-    m_package[2] = 'B';
-    m_package[3] = '1';
-    put_u16(&m_package[4], WC_BOOK_VERSION_BASIC);
-    put_u16(&m_package[6], words_ctx.total_words);
-    put_u16(&m_package[8], glyphs_ctx.total_glyphs);
-    put_u16(&m_package[10], 0U);
-
-    *out_len = glyphs_ctx.pos;
-    return true;
-}
-
-
-static bool rebuild_deck(void)
-{
-    uint32_t length = 0;
-
-    if (!build_merged_package(&length))
-    {
-        return false;
-    }
-
-    if (!parse_package(length, (uint16_t)WC_BOOK_MAX_TOTAL_WORDS,
-                       (uint16_t)WC_BOOK_MAX_TOTAL_GLYPHS, NULL, 0U))
-    {
-        return false;
-    }
-
-    m_uploaded = true;
-    wc_font_set_cn16_overlay((m_font.count > 0U) ? &m_font : NULL);
-    return true;
-}
-
-
-static void restore_deck_after_failure(void)
-{
-    if (!rebuild_deck())
+    if (!wc_store_dir_foreach(deck_dir_cb, &ctx) ||
+        !ctx.ok || (ctx.total_words == 0U))
     {
         clear_book();
+        return false;
     }
+
+    m_total_words = ctx.total_words;
+    m_glyph_count = ctx.glyph_count;
+    m_book.title = "Uploaded";
+    m_book.words = NULL;
+    m_book.count = m_total_words;
+    m_uploaded = true;
+    return true;
+}
+
+
+static bool load_glyph_bitmap(uint16_t book_id, uint32_t header_offset,
+                              uint8_t width, uint8_t height)
+{
+    char name[20];
+    book_name(book_id, false, name, sizeof(name));
+
+    lfs_file_t file;
+
+    if (!wc_store_file_open_read(name, &file))
+    {
+        return false;
+    }
+
+    uint32_t bitmap_size = (uint32_t)((width + 7U) / 8U) * height;
+    bool ok = wc_store_file_seek(&file, header_offset + 8U) &&
+              (wc_store_file_read(&file, m_glyph_bitmap, bitmap_size) ==
+               (int)bitmap_size);
+
+    (void)wc_store_file_close(&file);
+    return ok;
+}
+
+
+static bool cn16_glyph_resolver(uint32_t cp, bool need_bitmap,
+                                wc_glyph_t * glyph,
+                                const uint8_t ** bitmap)
+{
+    uint16_t lo = 0U;
+    uint16_t hi = m_glyph_count;
+
+    while (lo < hi)
+    {
+        uint16_t mid = (uint16_t)(lo + (hi - lo) / 2U);
+
+        if (m_glyph_cp[mid] < cp)
+        {
+            lo = (uint16_t)(mid + 1U);
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+
+    if ((lo >= m_glyph_count) || (m_glyph_cp[lo] != cp))
+    {
+        return false;
+    }
+
+    glyph->codepoint = cp;
+    glyph->width = m_glyph_w[lo];
+    glyph->height = m_glyph_h[lo];
+    glyph->advance = m_glyph_adv[lo];
+    glyph->offset = 0U;
+
+    if (bitmap != NULL)
+    {
+        *bitmap = NULL;
+    }
+
+    if (need_bitmap)
+    {
+        if (!load_glyph_bitmap(m_glyph_book[lo], m_glyph_off[lo],
+                               m_glyph_w[lo], m_glyph_h[lo]))
+        {
+            return false;
+        }
+
+        if (bitmap != NULL)
+        {
+            *bitmap = m_glyph_bitmap;
+        }
+    }
+
+    return true;
+}
+
+
+static void word_dir_cb(const char * name, void * context)
+{
+    word_scan_ctx_t * ctx = (word_scan_ctx_t *)context;
+    uint16_t id;
+    bool temporary;
+
+    if (ctx->found || !parse_book_name(name, &id, &temporary) || temporary)
+    {
+        return;
+    }
+
+    if (!stream_open(&ctx->stream, name))
+    {
+        return;
+    }
+
+    book_header_t header;
+
+    if (!read_book_header(&ctx->stream, &header))
+    {
+        stream_close(&ctx->stream);
+        return;
+    }
+
+    if (ctx->target >= header.word_count)
+    {
+        ctx->target = (uint16_t)(ctx->target - header.word_count);
+        ctx->base = (uint16_t)(ctx->base + header.word_count);
+        stream_close(&ctx->stream);
+        return;
+    }
+
+    bool ok = true;
+
+    for (uint16_t w = 0U; ok && (w < ctx->target); w++)
+    {
+        for (uint8_t field = 0U; ok && (field < 3U); field++)
+        {
+            ok = skip_field(&ctx->stream);
+        }
+    }
+
+    bool nonempty_word = false;
+    bool nonempty_phonetic = false;
+    bool nonempty_meaning = false;
+
+    if (ok)
+    {
+        ok = stream_read_field(&ctx->stream, m_word_text,
+                               WC_BOOK_WORD_MAX_LEN, &nonempty_word) &&
+             stream_read_field(&ctx->stream, m_phonetic_text,
+                               WC_BOOK_PHONETIC_MAX_LEN, &nonempty_phonetic) &&
+             stream_read_field(&ctx->stream, m_meaning_text,
+                               WC_BOOK_MEANING_MAX_LEN, &nonempty_meaning);
+    }
+
+    if (ok && nonempty_word && nonempty_meaning)
+    {
+        m_word_cache.word = m_word_text;
+        m_word_cache.phonetic = m_phonetic_text;
+        m_word_cache.meaning = m_meaning_text;
+        ctx->found = true;
+        ctx->book_id = id;
+        ctx->book_words = header.word_count;
+        ctx->local_index = ctx->target;
+        ctx->next_offset = ctx->stream.consumed;
+    }
+
+    stream_close(&ctx->stream);
+}
+
+
+bool wc_book_get_word(uint16_t index, wc_word_t * out)
+{
+    if (out == NULL)
+    {
+        return false;
+    }
+
+    if (!m_uploaded)
+    {
+        if (index >= wc_demo_book.count)
+        {
+            return false;
+        }
+
+        *out = wc_demo_book.words[index];
+        return true;
+    }
+
+    if (index >= m_total_words)
+    {
+        return false;
+    }
+
+    if (m_word_cache_valid && (m_cached_index == index))
+    {
+        *out = m_word_cache;
+        return true;
+    }
+
+    if (m_word_cache_valid &&
+        (index == (uint16_t)(m_cached_index + 1U)) &&
+        ((uint32_t)m_cached_local_index + 1U < m_cached_book_words))
+    {
+        char name[20];
+        book_name(m_cached_book_id, false, name, sizeof(name));
+
+        book_stream_t stream;
+
+        if (stream_open(&stream, name) &&
+            stream_seek(&stream, m_cached_next_offset))
+        {
+            bool nonempty_word = false;
+            bool nonempty_phonetic = false;
+            bool nonempty_meaning = false;
+            bool ok = stream_read_field(&stream, m_word_text,
+                                        WC_BOOK_WORD_MAX_LEN,
+                                        &nonempty_word) &&
+                      stream_read_field(&stream, m_phonetic_text,
+                                        WC_BOOK_PHONETIC_MAX_LEN,
+                                        &nonempty_phonetic) &&
+                      stream_read_field(&stream, m_meaning_text,
+                                        WC_BOOK_MEANING_MAX_LEN,
+                                        &nonempty_meaning);
+
+            if (ok && nonempty_word && nonempty_meaning)
+            {
+                m_word_cache.word = m_word_text;
+                m_word_cache.phonetic = m_phonetic_text;
+                m_word_cache.meaning = m_meaning_text;
+                m_cached_index = index;
+                m_cached_local_index =
+                    (uint16_t)(m_cached_local_index + 1U);
+                m_cached_next_offset = stream.consumed;
+                stream_close(&stream);
+                *out = m_word_cache;
+                return true;
+            }
+        }
+
+        stream_close(&stream);
+    }
+
+    word_scan_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.target = index;
+    ctx.base = 0U;
+
+    if (!wc_store_dir_foreach(word_dir_cb, &ctx) || !ctx.found)
+    {
+        return false;
+    }
+
+    m_cached_index = index;
+    m_cached_book_id = ctx.book_id;
+    m_cached_book_words = ctx.book_words;
+    m_cached_local_index = ctx.local_index;
+    m_cached_next_offset = ctx.next_offset;
+    m_word_cache_valid = true;
+    *out = m_word_cache;
+    return true;
 }
 
 
@@ -904,7 +1075,7 @@ static uint16_t find_free_book_id(void)
 }
 
 
-static uint8_t read_book_word_count(uint16_t id)
+static uint16_t read_book_word_count(uint16_t id)
 {
     char name[20];
     uint8_t hdr[WC_BOOK_HEADER];
@@ -941,12 +1112,12 @@ static uint8_t read_book_word_count(uint16_t id)
 
     uint16_t count = get_u16(&hdr[6]);
 
-    if ((count == 0U) || (count > WC_BOOK_MAX_WORDS))
+    if ((count == 0U) || (count > WC_BOOK_MAX_TOTAL_WORDS))
     {
         return 0U;
     }
 
-    return (uint8_t)count;
+    return count;
 }
 
 
@@ -1009,9 +1180,14 @@ void wc_book_init(void)
 {
     clear_book();
     m_upload_active = false;
-    m_upload_id = 0U;
-    m_upload_expected = 0U;
-    m_upload_length = 0U;
+    m_upload_file_open = false;
+    m_upload_error = false;
+    m_upload_abort_req = false;
+    m_ring_head = 0U;
+    m_ring_tail = 0U;
+    m_upload_queued = 0U;
+    m_upload_written = 0U;
+    wc_font_set_cn16_resolver(cn16_glyph_resolver);
 
     if (!wc_store_ready())
     {
@@ -1030,7 +1206,7 @@ void wc_book_init(void)
 
     uint16_t book_count = count_book_files();
 
-    if ((book_count == 0U) || !rebuild_deck())
+    if ((book_count == 0U) || !build_deck())
     {
         clear_book();
         if (book_count == 0U)
@@ -1039,14 +1215,14 @@ void wc_book_init(void)
         }
         else
         {
-            NRF_LOG_ERROR("BOOK: failed to build merged deck, using demo.");
+            NRF_LOG_ERROR("BOOK: failed to build deck, using demo.");
         }
         return;
     }
 
     NRF_LOG_INFO("BOOK: merged %u book(s): %u words, %u glyphs.",
                  (unsigned)count_book_files(),
-                 (unsigned)m_book.count, (unsigned)m_font.count);
+                 (unsigned)m_total_words, (unsigned)m_glyph_count);
 }
 
 
@@ -1056,15 +1232,63 @@ const wc_wordbook_t * wc_book_active(void)
 }
 
 
-const wc_font_t * wc_book_cn16_font(void)
+bool wc_book_upload_active(void)
 {
-    return m_uploaded ? &m_font : NULL;
+    return m_upload_active;
 }
 
 
-bool wc_book_begin_upload(uint16_t total_len)
+uint32_t wc_book_upload_received(void)
 {
-    if ((total_len < WC_BOOK_HEADER) || (total_len > WC_BOOK_MAX_PACKAGE))
+    return m_upload_queued;
+}
+
+
+void wc_book_request_abort(void)
+{
+    if (m_upload_active)
+    {
+        m_upload_abort_req = true;
+    }
+}
+
+
+void wc_book_abort_upload(void)
+{
+    bool was_active = m_upload_active;
+
+    if (m_upload_file_open)
+    {
+        (void)wc_store_file_close(&m_upload_file);
+        m_upload_file_open = false;
+    }
+
+    if (was_active && (m_upload_tmp[0] != '\0'))
+    {
+        (void)wc_store_remove_file(m_upload_tmp);
+    }
+
+    m_upload_active = false;
+    m_upload_error = false;
+    m_upload_abort_req = false;
+    m_ring_head = 0U;
+    m_ring_tail = 0U;
+    m_upload_queued = 0U;
+    m_upload_written = 0U;
+    m_upload_expected = 0U;
+    m_upload_tmp[0] = '\0';
+    m_upload_final[0] = '\0';
+
+    if (was_active)
+    {
+        NRF_LOG_WARNING("BOOK: upload aborted.");
+    }
+}
+
+
+bool wc_book_begin_upload(uint32_t total_len)
+{
+    if (m_upload_active || (total_len < WC_BOOK_HEADER))
     {
         return false;
     }
@@ -1084,9 +1308,24 @@ bool wc_book_begin_upload(uint16_t total_len)
         return false;
     }
 
+    book_name(id, true, m_upload_tmp, sizeof(m_upload_tmp));
+
+    if (!wc_store_file_open_write(m_upload_tmp, &m_upload_file))
+    {
+        NRF_LOG_ERROR("BOOK: open temp file failed.");
+        return false;
+    }
+
+    book_name(id, false, m_upload_final, sizeof(m_upload_final));
     m_upload_id = id;
     m_upload_expected = total_len;
-    m_upload_length = 0U;
+    m_upload_queued = 0U;
+    m_upload_written = 0U;
+    m_ring_head = 0U;
+    m_ring_tail = 0U;
+    m_upload_error = false;
+    m_upload_abort_req = false;
+    m_upload_file_open = true;
     m_upload_active = true;
     NRF_LOG_INFO("BOOK: upload book%u begin, %u bytes.",
                  (unsigned)id, (unsigned)total_len);
@@ -1096,76 +1335,168 @@ bool wc_book_begin_upload(uint16_t total_len)
 
 bool wc_book_append_chunk(const uint8_t * data, uint16_t len)
 {
-    if (!m_upload_active || (data == NULL) || (len == 0U) ||
-        ((uint32_t)m_upload_length + len > m_upload_expected))
+    if (!m_upload_active || m_upload_error || m_upload_abort_req ||
+        (data == NULL) || (len == 0U))
     {
         return false;
     }
 
-    memcpy(&m_package[m_upload_length], data, len);
-    m_upload_length = (uint16_t)(m_upload_length + len);
+    uint16_t in_ring = (uint16_t)(m_ring_head - m_ring_tail);
+
+    if (((uint32_t)in_ring + len > WC_BOOK_RING_SIZE) ||
+        ((uint32_t)m_upload_queued + len > m_upload_expected))
+    {
+        return false;
+    }
+
+    uint16_t head = m_ring_head;
+    uint16_t head_pos = (uint16_t)(head & WC_BOOK_RING_MASK);
+    uint16_t first = (uint16_t)(WC_BOOK_RING_SIZE - head_pos);
+
+    if (first > len)
+    {
+        first = len;
+    }
+
+    memcpy(&m_upload_ring[head_pos], data, first);
+
+    if (len > first)
+    {
+        memcpy(&m_upload_ring[0], &data[first], (size_t)(len - first));
+    }
+
+    m_upload_queued += len;
+    m_ring_head = (uint16_t)(head + len);
     return true;
 }
 
 
-void wc_book_abort_upload(void)
+void wc_book_process_upload(void)
 {
-    m_upload_active = false;
-    m_upload_length = 0U;
-    m_upload_expected = 0U;
-    NRF_LOG_WARNING("BOOK: upload aborted.");
+    if (!m_upload_active)
+    {
+        return;
+    }
+
+    if (m_upload_abort_req)
+    {
+        wc_book_abort_upload();
+        return;
+    }
+
+    if (!m_upload_file_open)
+    {
+        return;
+    }
+
+    while (!m_upload_error && (m_ring_tail != m_ring_head))
+    {
+        uint16_t tail = m_ring_tail;
+        uint16_t count = (uint16_t)(m_ring_head - tail);
+        uint16_t tail_pos = (uint16_t)(tail & WC_BOOK_RING_MASK);
+        uint16_t chunk = (uint16_t)(WC_BOOK_RING_SIZE - tail_pos);
+
+        if (chunk > count)
+        {
+            chunk = count;
+        }
+
+        int written = wc_store_file_write(&m_upload_file,
+                                          &m_upload_ring[tail_pos], chunk);
+
+        if (written != (int)chunk)
+        {
+            NRF_LOG_ERROR("BOOK: stream write failed %d.", written);
+            m_upload_error = true;
+            break;
+        }
+
+        m_upload_written += chunk;
+        m_ring_tail = (uint16_t)(tail + chunk);
+    }
+
+    if (m_upload_error)
+    {
+        wc_book_abort_upload();
+    }
 }
 
 
 bool wc_book_finish_upload(void)
 {
-    if (!m_upload_active || (m_upload_length != m_upload_expected))
+    if (!m_upload_active)
     {
-        wc_book_abort_upload();
         return false;
     }
 
     uint32_t started = app_timer_cnt_get();
     uint16_t book_id = m_upload_id;
-    m_upload_active = false;
-    char title[WC_BOOK_TITLE_MAX + 1U];
 
-    if (!parse_package(m_upload_length, (uint16_t)WC_BOOK_MAX_WORDS,
-                       (uint16_t)WC_BOOK_MAX_GLYPHS,
-                       title, (uint16_t)sizeof(title)))
+    wc_book_process_upload();
+
+    if (!m_upload_active || m_upload_error || m_upload_abort_req ||
+        !m_upload_file_open ||
+        (m_upload_queued != m_upload_expected) ||
+        (m_upload_written != m_upload_expected))
     {
-        NRF_LOG_ERROR("BOOK: package parse failed.");
-        restore_deck_after_failure();
+        wc_book_abort_upload();
         return false;
     }
 
-    char tmp_name[20];
-    char final_name[20];
-    book_name(book_id, true, tmp_name, sizeof(tmp_name));
-    book_name(book_id, false, final_name, sizeof(final_name));
+    (void)wc_store_file_close(&m_upload_file);
+    m_upload_file_open = false;
 
-    if (!wc_store_write_file(tmp_name, m_package, m_upload_length) ||
-        !wc_store_rename_file(tmp_name, final_name))
+    uint16_t word_count = 0U;
+    uint16_t glyph_count = 0U;
+
+    if (!validate_book_file(m_upload_tmp, &word_count, &glyph_count))
+    {
+        NRF_LOG_ERROR("BOOK: package validation failed.");
+        (void)wc_store_remove_file(m_upload_tmp);
+        m_upload_active = false;
+        m_upload_error = false;
+        m_upload_abort_req = false;
+        m_upload_tmp[0] = '\0';
+        m_upload_final[0] = '\0';
+        return false;
+    }
+
+    if (!wc_store_rename_file(m_upload_tmp, m_upload_final))
     {
         NRF_LOG_ERROR("BOOK: save book%u failed.", (unsigned)book_id);
-        (void)wc_store_remove_file(tmp_name);
-        restore_deck_after_failure();
+        (void)wc_store_remove_file(m_upload_tmp);
+        m_upload_active = false;
+        m_upload_error = false;
+        m_upload_abort_req = false;
+        m_upload_tmp[0] = '\0';
+        m_upload_final[0] = '\0';
         return false;
     }
 
-    if (!rebuild_deck())
+    m_upload_active = false;
+    m_upload_error = false;
+    m_upload_abort_req = false;
+    m_upload_tmp[0] = '\0';
+    m_upload_final[0] = '\0';
+
+    if (!build_deck())
     {
-        NRF_LOG_ERROR("BOOK: merged capacity exceeded, rejecting upload.");
+        NRF_LOG_ERROR("BOOK: deck capacity exceeded, rejecting upload.");
+        char final_name[20];
+        book_name(book_id, false, final_name, sizeof(final_name));
         (void)wc_store_remove_file(final_name);
-        restore_deck_after_failure();
+        if (!build_deck())
+        {
+            clear_book();
+        }
         return false;
     }
 
     uint32_t elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), started);
-    (void)title;
-    NRF_LOG_INFO("BOOK: uploaded book%u, total %u words, %u glyphs (%u ms).",
+    NRF_LOG_INFO("BOOK: uploaded book%u (%u words, %u glyphs), total %u words, %u glyphs (%u ms).",
                  (unsigned)book_id,
-                 (unsigned)m_book.count, (unsigned)m_font.count,
+                 (unsigned)word_count, (unsigned)glyph_count,
+                 (unsigned)m_total_words, (unsigned)m_glyph_count,
                  (unsigned)(((uint64_t)elapsed * 1000U) / APP_TIMER_TICKS(1000)));
     return true;
 }
@@ -1194,7 +1525,7 @@ bool wc_book_delete(uint16_t id)
         clear_book();
         NRF_LOG_INFO("BOOK: deleted book%u, no books remain.", (unsigned)id);
     }
-    else if (!rebuild_deck())
+    else if (!build_deck())
     {
         NRF_LOG_ERROR("BOOK: rebuild after delete failed.");
         clear_book();
@@ -1203,7 +1534,7 @@ bool wc_book_delete(uint16_t id)
     {
         NRF_LOG_INFO("BOOK: deleted book%u, %u book(s), %u words.",
                      (unsigned)id, (unsigned)remaining,
-                     (unsigned)m_book.count);
+                     (unsigned)m_total_words);
     }
     return true;
 }
@@ -1300,16 +1631,4 @@ uint16_t wc_book_copy_title(uint16_t id, char * out, uint16_t out_size)
 
     return utf8_copy_trunc(out, out_size, (const char *)title,
                            (uint32_t)(nul - title));
-}
-
-
-bool wc_book_upload_active(void)
-{
-    return m_upload_active;
-}
-
-
-uint16_t wc_book_upload_received(void)
-{
-    return m_upload_length;
 }

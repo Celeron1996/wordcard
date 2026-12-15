@@ -9,6 +9,7 @@
 #include "nrf_log.h"
 
 #include "epd_mono.h"
+#include "wc_book.h"
 #include "wc_font.h"
 #include "wc_media.h"
 #include "wc_screensaver_default.h"
@@ -205,30 +206,37 @@ static void draw_header(const wc_app_t * app)
 
 static void draw_word(const wc_app_t * app)
 {
-    const wc_word_t * word = &app->book->words[app->index];
+    wc_word_t word;
+    memset(&word, 0, sizeof(word));
+    (void)wc_book_get_word(app->index, &word);
+    const char * text = (word.word != NULL) ? word.word : "";
+    const char * phonetic = (word.phonetic != NULL) ? word.phonetic : "";
     wc_font_id_t font = WC_FONT_LAT24;
     int16_t y = 26;
 
-    if (text_width(WC_FONT_LAT24, WC_FONT_LAT24, word->word) > UI_BODY_WIDTH)
+    if (text_width(WC_FONT_LAT24, WC_FONT_LAT24, text) > UI_BODY_WIDTH)
     {
         font = WC_FONT_LAT16;
         y = 32;
 
-        if (text_width(WC_FONT_LAT16, WC_FONT_LAT16, word->word) > UI_BODY_WIDTH)
+        if (text_width(WC_FONT_LAT16, WC_FONT_LAT16, text) > UI_BODY_WIDTH)
         {
             font = WC_FONT_LAT12;
             y = 35;
         }
     }
 
-    text_center(font, font, y, word->word, EPD_MONO_BLACK);
-    text_center(WC_FONT_LAT14, WC_FONT_LAT14, 58, word->phonetic, EPD_MONO_BLACK);
+    text_center(font, font, y, text, EPD_MONO_BLACK);
+    text_center(WC_FONT_LAT14, WC_FONT_LAT14, 58, phonetic, EPD_MONO_BLACK);
 }
 
 
 static void draw_meaning(const wc_app_t * app)
 {
-    const wc_word_t * word = &app->book->words[app->index];
+    wc_word_t word;
+    memset(&word, 0, sizeof(word));
+    (void)wc_book_get_word(app->index, &word);
+    const char * meaning = (word.meaning != NULL) ? word.meaning : "";
 
     hline(32, 119, 76);
 
@@ -236,7 +244,7 @@ static void draw_meaning(const wc_app_t * app)
     {
         (void)draw_wrapped(WC_FONT_CN16, WC_FONT_LAT16,
                            82, UI_BODY_WIDTH, 18, 2,
-                           word->meaning, EPD_MONO_BLACK);
+                           meaning, EPD_MONO_BLACK);
     }
     else
     {

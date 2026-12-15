@@ -19,9 +19,11 @@
 #define WC_STORE_MAGIC_1        'C'
 #define WC_STORE_MAGIC_2        'P'
 #define WC_STORE_MAGIC_3        '1'
-#define WC_STORE_VERSION        1U
+#define WC_STORE_VERSION        2U
+#define WC_STORE_VERSION_LEGACY 1U
+#define WC_STORE_HEADER_SIZE    12U
+#define WC_STORE_LEGACY_FAMILIAR_BYTES 128U
 
-#define WC_STORE_RECORD_SIZE    (4U + 2U + 2U + 2U + 1U + 1U + WC_STORE_MAX_WORDS)
 #define WC_STORE_FILE           "progress.bin"
 #define WC_STORE_TMP_FILE       "progress.tmp"
 #define WC_STORE_SETTINGS_FILE  "settings.bin"
@@ -109,83 +111,16 @@ static uint16_t get_u16(const uint8_t * p)
 }
 
 
-static void make_record(uint8_t * record, const bool * familiar,
-                        uint16_t count, uint16_t index, uint8_t mode)
+static int open_progress_read(lfs_file_t * file)
 {
-    memset(record, 0, WC_STORE_RECORD_SIZE);
-
-    record[0] = WC_STORE_MAGIC_0;
-    record[1] = WC_STORE_MAGIC_1;
-    record[2] = WC_STORE_MAGIC_2;
-    record[3] = WC_STORE_MAGIC_3;
-    put_u16(&record[4], WC_STORE_VERSION);
-    put_u16(&record[6], count);
-    put_u16(&record[8], index);
-    record[10] = mode;
-    record[11] = 0;
-
-    for (uint16_t i = 0; (i < count) && (i < WC_STORE_MAX_WORDS); i++)
-    {
-        record[12U + i] = familiar[i] ? 1U : 0U;
-    }
-}
-
-
-static bool parse_record(const uint8_t * record, bool * familiar,
-                         uint16_t max_words, uint16_t * count,
-                         uint16_t * index, uint8_t * mode)
-{
-    if ((record[0] != WC_STORE_MAGIC_0) ||
-        (record[1] != WC_STORE_MAGIC_1) ||
-        (record[2] != WC_STORE_MAGIC_2) ||
-        (record[3] != WC_STORE_MAGIC_3))
-    {
-        return false;
-    }
-
-    if (get_u16(&record[4]) != WC_STORE_VERSION)
-    {
-        return false;
-    }
-
-    uint16_t stored_count = get_u16(&record[6]);
-    uint16_t stored_index = get_u16(&record[8]);
-    uint8_t  stored_mode = record[10];
-
-    if ((stored_count == 0U) || (stored_count > max_words) ||
-        (stored_count > WC_STORE_MAX_WORDS) || (stored_index >= stored_count) ||
-        (stored_mode > 2U))
-    {
-        return false;
-    }
-
-    memset(familiar, 0, max_words * sizeof(familiar[0]));
-    for (uint16_t i = 0; i < stored_count; i++)
-    {
-        familiar[i] = (record[12U + i] != 0U);
-    }
-
-    *count = stored_count;
-    *index = stored_index;
-    *mode = stored_mode;
-    return true;
-}
-
-
-static bool read_record_file(const char * name, uint8_t * record)
-{
-    lfs_file_t file;
-    int err = lfs_file_open(&m_lfs, &file, name, LFS_O_RDONLY);
+    int err = lfs_file_open(&m_lfs, file, WC_STORE_FILE, LFS_O_RDONLY);
 
     if (err != LFS_ERR_OK)
     {
-        return false;
+        err = lfs_file_open(&m_lfs, file, WC_STORE_TMP_FILE, LFS_O_RDONLY);
     }
 
-    lfs_ssize_t got = lfs_file_read(&m_lfs, &file, record, WC_STORE_RECORD_SIZE);
-    err = lfs_file_close(&m_lfs, &file);
-
-    return (err == LFS_ERR_OK) && (got == (lfs_ssize_t)WC_STORE_RECORD_SIZE);
+    return err;
 }
 
 
@@ -238,44 +173,126 @@ bool wc_store_ready(void)
 }
 
 
-bool wc_store_load(bool * familiar,
+bool wc_store_load(uint8_t * familiar_bits,
                    uint16_t max_words,
                    uint16_t * count,
                    uint16_t * index,
                    uint8_t * mode)
 {
-    if (!m_ready || (familiar == NULL) || (count == NULL) ||
-        (index == NULL) || (mode == NULL))
+    if (!m_ready || (familiar_bits == NULL) || (count == NULL) ||
+        (index == NULL) || (mode == NULL) || (max_words == 0U))
     {
         return false;
     }
 
-    uint8_t record[WC_STORE_RECORD_SIZE];
+    lfs_file_t file;
 
-    if (!read_record_file(WC_STORE_FILE, record) &&
-        !read_record_file(WC_STORE_TMP_FILE, record))
+    if (open_progress_read(&file) != LFS_ERR_OK)
     {
         return false;
     }
 
-    return parse_record(record, familiar, max_words, count, index, mode);
+    uint8_t header[WC_STORE_HEADER_SIZE];
+    lfs_ssize_t got = lfs_file_read(&m_lfs, &file, header, sizeof(header));
+
+    if ((got != (lfs_ssize_t)sizeof(header)) ||
+        (header[0] != WC_STORE_MAGIC_0) ||
+        (header[1] != WC_STORE_MAGIC_1) ||
+        (header[2] != WC_STORE_MAGIC_2) ||
+        (header[3] != WC_STORE_MAGIC_3))
+    {
+        (void)lfs_file_close(&m_lfs, &file);
+        return false;
+    }
+
+    uint16_t version = get_u16(&header[4]);
+    uint16_t stored_count = get_u16(&header[6]);
+    uint16_t stored_index = get_u16(&header[8]);
+    uint8_t stored_mode = header[10];
+
+    if ((stored_count == 0U) || (stored_count > max_words) ||
+        (stored_count > WC_STORE_MAX_WORDS) ||
+        (stored_index >= stored_count) || (stored_mode > 1U))
+    {
+        (void)lfs_file_close(&m_lfs, &file);
+        return false;
+    }
+
+    memset(familiar_bits, 0, (uint32_t)((max_words + 7U) / 8U));
+
+    if (version == WC_STORE_VERSION)
+    {
+        uint32_t familiar_bytes = ((uint32_t)stored_count + 7U) / 8U;
+        got = lfs_file_read(&m_lfs, &file, familiar_bits, familiar_bytes);
+        (void)lfs_file_close(&m_lfs, &file);
+
+        if (got != (lfs_ssize_t)familiar_bytes)
+        {
+            return false;
+        }
+    }
+    else if (version == WC_STORE_VERSION_LEGACY)
+    {
+        if (stored_count > WC_STORE_LEGACY_FAMILIAR_BYTES)
+        {
+            (void)lfs_file_close(&m_lfs, &file);
+            return false;
+        }
+
+        uint8_t legacy[WC_STORE_LEGACY_FAMILIAR_BYTES];
+        got = lfs_file_read(&m_lfs, &file, legacy, sizeof(legacy));
+        (void)lfs_file_close(&m_lfs, &file);
+
+        if (got != (lfs_ssize_t)sizeof(legacy))
+        {
+            return false;
+        }
+
+        for (uint16_t i = 0U; i < stored_count; i++)
+        {
+            if (legacy[i] != 0U)
+            {
+                familiar_bits[i >> 3] |= (uint8_t)(1U << (i & 7U));
+            }
+        }
+    }
+    else
+    {
+        (void)lfs_file_close(&m_lfs, &file);
+        return false;
+    }
+
+    *count = stored_count;
+    *index = stored_index;
+    *mode = stored_mode;
+    return true;
 }
 
 
-bool wc_store_save(const bool * familiar,
+bool wc_store_save(const uint8_t * familiar_bits,
                    uint16_t count,
                    uint16_t index,
                    uint8_t mode)
 {
-    if (!m_ready || (familiar == NULL) ||
-        (count == 0U) || (count > WC_STORE_MAX_WORDS) || (index >= count))
+    if (!m_ready || (familiar_bits == NULL) ||
+        (count == 0U) || (count > WC_STORE_MAX_WORDS) ||
+        (index >= count) || (mode > 1U))
     {
         return false;
     }
 
     uint32_t started = app_timer_cnt_get();
-    uint8_t record[WC_STORE_RECORD_SIZE];
-    make_record(record, familiar, count, index, mode);
+    uint8_t header[WC_STORE_HEADER_SIZE];
+    memset(header, 0, sizeof(header));
+    header[0] = WC_STORE_MAGIC_0;
+    header[1] = WC_STORE_MAGIC_1;
+    header[2] = WC_STORE_MAGIC_2;
+    header[3] = WC_STORE_MAGIC_3;
+    put_u16(&header[4], WC_STORE_VERSION);
+    put_u16(&header[6], count);
+    put_u16(&header[8], index);
+    header[10] = mode;
+    header[11] = 0;
 
     lfs_file_t file;
     int err = lfs_file_open(&m_lfs, &file, WC_STORE_TMP_FILE,
@@ -287,10 +304,24 @@ bool wc_store_save(const bool * familiar,
         return false;
     }
 
-    lfs_ssize_t written = lfs_file_write(&m_lfs, &file, record, sizeof(record));
+    uint32_t familiar_bytes = ((uint32_t)count + 7U) / 8U;
+    lfs_ssize_t written = lfs_file_write(&m_lfs, &file, header,
+                                         (lfs_size_t)sizeof(header));
+
+    if (written == (lfs_ssize_t)sizeof(header))
+    {
+        written = lfs_file_write(&m_lfs, &file, familiar_bits,
+                                 (lfs_size_t)familiar_bytes);
+    }
+    else
+    {
+        written = -1;
+    }
+
     err = lfs_file_close(&m_lfs, &file);
 
-    if ((err != LFS_ERR_OK) || (written != (lfs_ssize_t)sizeof(record)))
+    if ((err != LFS_ERR_OK) ||
+        (written != (lfs_ssize_t)familiar_bytes))
     {
         NRF_LOG_ERROR("STORE: write failed %d (%d).", err, (int)written);
         return false;
@@ -530,6 +561,54 @@ bool wc_store_file_open_read(const char * name, lfs_file_t * file)
     }
 
     return lfs_file_open(&m_lfs, file, name, LFS_O_RDONLY) == LFS_ERR_OK;
+}
+
+
+bool wc_store_file_open_write(const char * name, lfs_file_t * file)
+{
+    if (!m_ready || (name == NULL) || (file == NULL))
+    {
+        return false;
+    }
+
+    return lfs_file_open(&m_lfs, file, name,
+                         LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) == LFS_ERR_OK;
+}
+
+
+int wc_store_file_write(lfs_file_t * file, const void * data, uint32_t len)
+{
+    if (!m_ready || (file == NULL) || (data == NULL))
+    {
+        return LFS_ERR_INVAL;
+    }
+
+    lfs_ssize_t written = lfs_file_write(&m_lfs, file, data, (lfs_size_t)len);
+
+    if (written < 0)
+    {
+        return (int)written;
+    }
+    if (written > INT32_MAX)
+    {
+        return LFS_ERR_IO;
+    }
+
+    return (int)written;
+}
+
+
+bool wc_store_file_seek(lfs_file_t * file, uint32_t offset)
+{
+    if (!m_ready || (file == NULL))
+    {
+        return false;
+    }
+
+    lfs_soff_t pos = lfs_file_seek(&m_lfs, file, (lfs_soff_t)offset,
+                                   LFS_SEEK_SET);
+
+    return (pos >= 0) && ((uint32_t)pos == offset);
 }
 
 

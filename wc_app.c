@@ -9,6 +9,38 @@
 
 static wc_app_t m_app;
 
+
+static bool familiar_get(const wc_app_t * app, uint16_t index)
+{
+    if (index >= WC_MAX_WORDS)
+    {
+        return false;
+    }
+
+    return (app->familiar[index >> 3] &
+            (uint8_t)(1U << (index & 7U))) != 0U;
+}
+
+
+static void familiar_set(wc_app_t * app, uint16_t index, bool value)
+{
+    if (index >= WC_MAX_WORDS)
+    {
+        return;
+    }
+
+    uint8_t mask = (uint8_t)(1U << (index & 7U));
+
+    if (value)
+    {
+        app->familiar[index >> 3] |= mask;
+    }
+    else
+    {
+        app->familiar[index >> 3] &= (uint8_t)~mask;
+    }
+}
+
 static const char * result_name(wc_result_t result)
 {
     switch (result)
@@ -46,7 +78,7 @@ static int16_t next_unfamiliar(uint16_t from, int8_t direction)
 
         if ((uint16_t)index < WC_MAX_WORDS)
         {
-            if (!m_app.familiar[index])
+            if (!familiar_get(&m_app, (uint16_t)index))
             {
                 return index;
             }
@@ -61,7 +93,7 @@ static int16_t first_unfamiliar(void)
 {
     for (uint16_t i = 0; i < m_app.book->count; i++)
     {
-        if (!m_app.familiar[i])
+        if (!familiar_get(&m_app, i))
         {
             return (int16_t)i;
         }
@@ -105,7 +137,7 @@ static void refresh_navigation(void)
         m_app.complete = false;
 
         if ((m_app.index >= m_app.book->count) ||
-            m_app.familiar[m_app.index])
+            familiar_get(&m_app, m_app.index))
         {
             m_app.index = (uint16_t)first;
         }
@@ -141,10 +173,13 @@ static void advance(int8_t direction)
     else
     {
         begin_word((uint16_t)next);
+        wc_word_t word;
+        const char * word_text = wc_book_get_word(m_app.index, &word)
+                                 ? word.word : "";
         NRF_LOG_INFO("Next word %u/%u: %s",
                      (unsigned)(m_app.index + 1U),
                      (unsigned)m_app.book->count,
-                     m_app.book->words[m_app.index].word);
+                     word_text);
     }
 }
 
@@ -156,9 +191,12 @@ static void mark_familiar(void)
         return;
     }
 
-    m_app.familiar[m_app.index] = true;
+    familiar_set(&m_app, m_app.index, true);
+    wc_word_t word;
+    const char * word_text = wc_book_get_word(m_app.index, &word)
+                             ? word.word : "";
     NRF_LOG_INFO("Familiar: %s (%u/%u)",
-                 m_app.book->words[m_app.index].word,
+                 word_text,
                  (unsigned)wc_app_familiar_count(&m_app),
                  (unsigned)m_app.book->count);
 
@@ -221,16 +259,14 @@ void wc_app_init(void)
     m_app.screensaver_timeout_s = 120;
     m_app.idle_seconds = 0;
 
-    bool familiar[WC_MAX_WORDS];
     uint16_t stored_count = 0;
     uint16_t stored_index = 0;
     uint8_t  stored_mode = 0;
 
-    if (wc_store_load(familiar, WC_MAX_WORDS, &stored_count,
+    if (wc_store_load(m_app.familiar, WC_MAX_WORDS, &stored_count,
                       &stored_index, &stored_mode) &&
         (stored_count == m_app.book->count))
     {
-        memcpy(m_app.familiar, familiar, sizeof(m_app.familiar));
         m_app.mode = (stored_mode == 1U) ? WC_MODE_BROWSE : WC_MODE_STUDY;
         m_app.index = stored_index;
 
@@ -244,7 +280,7 @@ void wc_app_init(void)
         else
         {
             m_app.complete = false;
-            if (m_app.familiar[m_app.index])
+            if (familiar_get(&m_app, m_app.index))
             {
                 m_app.index = (uint16_t)first;
             }
@@ -258,6 +294,7 @@ void wc_app_init(void)
     }
     else
     {
+        memset(m_app.familiar, 0, sizeof(m_app.familiar));
         NRF_LOG_INFO("STORE: no saved progress, starting fresh.");
     }
 
@@ -320,43 +357,22 @@ bool wc_app_take_dirty(void)
 uint16_t wc_app_familiar_count(const wc_app_t * app)
 {
     uint16_t count = 0;
-
-    for (uint16_t i = 0; i < app->book->count; i++)
-    {
-        if (app->familiar[i])
-        {
-            count++;
-        }
-    }
-
-    return count;
-}
-
-
-void wc_app_familiar_bitmap(const wc_app_t * app, uint8_t * out,
-                            uint16_t out_bytes)
-{
-    if (out == NULL)
-    {
-        return;
-    }
-
-    memset(out, 0, out_bytes);
-
-    uint16_t limit = (uint16_t)(out_bytes * 8U);
+    uint16_t limit = app->book->count;
 
     if (limit > WC_MAX_WORDS)
     {
         limit = WC_MAX_WORDS;
     }
 
-    for (uint16_t i = 0; (i < app->book->count) && (i < limit); i++)
+    for (uint16_t i = 0; i < limit; i++)
     {
-        if (app->familiar[i])
+        if (familiar_get(app, i))
         {
-            out[i >> 3] |= (uint8_t)(1U << (i & 7U));
+            count++;
         }
     }
+
+    return count;
 }
 
 
@@ -369,12 +385,12 @@ bool wc_app_set_familiar(uint16_t index, bool familiar)
 
     reset_idle();
 
-    if (m_app.familiar[index] == familiar)
+    if (familiar_get(&m_app, index) == familiar)
     {
         return true;
     }
 
-    m_app.familiar[index] = familiar;
+    familiar_set(&m_app, index, familiar);
 
     if (familiar && (index == m_app.index))
     {

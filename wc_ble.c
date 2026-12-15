@@ -23,8 +23,8 @@
 #define WC_BLE_UUID_DATA        0x0006U
 
 #define WC_BLE_MAX_VALUE        20U
-#define WC_BLE_PROGRESS_LEN     20U
-#define WC_BLE_INFO_LEN         7U
+#define WC_BLE_PROGRESS_LEN     10U
+#define WC_BLE_INFO_LEN         10U
 
 #define WC_BLE_CMD_GET_INFO     0x01U
 #define WC_BLE_CMD_GET_PROGRESS 0x02U
@@ -148,16 +148,25 @@ static uint32_t add_characteristic(uint16_t uuid,
 }
 
 
+static void put_u16_le(uint8_t * p, uint16_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+}
+
+
 static uint16_t make_progress(uint8_t * buffer)
 {
     const wc_app_t * app = wc_app_state();
 
-    buffer[0] = (uint8_t)app->book->count;
-    buffer[1] = (uint8_t)app->index;
-    buffer[2] = (uint8_t)app->mode;
-    wc_app_familiar_bitmap(app, &buffer[3], 16U);
-    buffer[19] = (uint8_t)((app->screensaver ? 1U : 0U) |
-                           (app->screensaver_enabled ? 2U : 0U));
+    buffer[0] = 2U; /* protocol version */
+    put_u16_le(&buffer[1], app->book->count);
+    put_u16_le(&buffer[3], app->index);
+    buffer[5] = (uint8_t)app->mode;
+    put_u16_le(&buffer[6], wc_app_familiar_count(app));
+    buffer[8] = (uint8_t)((app->screensaver ? 1U : 0U) |
+                          (app->screensaver_enabled ? 2U : 0U));
+    buffer[9] = 0U;
 
     return WC_BLE_PROGRESS_LEN;
 }
@@ -168,13 +177,12 @@ static uint16_t make_info(uint8_t * buffer)
     const wc_app_t * app = wc_app_state();
     uint32_t flash_kb = wc_flash_size_bytes() / 1024U;
 
-    buffer[0] = 1; /* protocol version */
-    buffer[1] = (uint8_t)app->book->count;
-    buffer[2] = (uint8_t)(app->index + 1U);
-    buffer[3] = (uint8_t)app->mode;
-    buffer[4] = (uint8_t)wc_app_familiar_count(app);
-    buffer[5] = (uint8_t)(flash_kb >> 8);
-    buffer[6] = (uint8_t)flash_kb;
+    buffer[0] = 2U; /* protocol version */
+    put_u16_le(&buffer[1], app->book->count);
+    put_u16_le(&buffer[3], (uint16_t)(app->index + 1U));
+    buffer[5] = (uint8_t)app->mode;
+    put_u16_le(&buffer[6], wc_app_familiar_count(app));
+    put_u16_le(&buffer[8], (uint16_t)flash_kb);
 
     return WC_BLE_INFO_LEN;
 }
@@ -345,7 +353,15 @@ static void process_command(void)
         {
             bool ok = false;
 
-            if ((m_cmd_len >= 3U) && !wc_media_upload_active())
+            if ((m_cmd_len >= 5U) && !wc_media_upload_active())
+            {
+                uint32_t total = (uint32_t)m_cmd[1] |
+                                 ((uint32_t)m_cmd[2] << 8) |
+                                 ((uint32_t)m_cmd[3] << 16) |
+                                 ((uint32_t)m_cmd[4] << 24);
+                ok = wc_book_begin_upload(total);
+            }
+            else if ((m_cmd_len >= 3U) && !wc_media_upload_active())
             {
                 uint16_t total = (uint16_t)((uint16_t)m_cmd[1] |
                                             ((uint16_t)m_cmd[2] << 8));
@@ -419,7 +435,8 @@ static void process_command(void)
                 {
                     response[rsp_len++] = (uint8_t)entries[i].id;
                     response[rsp_len++] = (uint8_t)(entries[i].id >> 8);
-                    response[rsp_len++] = entries[i].word_count;
+                    response[rsp_len++] = (uint8_t)entries[i].word_count;
+                    response[rsp_len++] = (uint8_t)(entries[i].word_count >> 8);
                 }
             }
 
@@ -672,7 +689,7 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
         case BLE_GAP_EVT_DISCONNECTED:
             if (wc_book_upload_active())
             {
-                wc_book_abort_upload();
+                wc_book_request_abort();
             }
             if (wc_media_upload_active())
             {
@@ -751,9 +768,9 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
                          !wc_book_append_chunk(p_write->data, p_write->len))
                 {
                     NRF_LOG_ERROR("BLE: upload data rejected.");
-                    wc_book_abort_upload();
+                    wc_book_request_abort();
                 }
-                else if ((wc_book_upload_received() % 200U) == 0U)
+                else if ((wc_book_upload_received() % 4096U) == 0U)
                 {
                     NRF_LOG_INFO("BOOK: data %u bytes.", (unsigned)wc_book_upload_received());
                 }
