@@ -13,6 +13,7 @@
 #include "wc_book.h"
 #include "wc_flash.h"
 #include "wc_media.h"
+#include "wc_ota.h"
 #include "wc_store.h"
 
 #define WC_BLE_UUID_SERVICE     0x0001U
@@ -44,6 +45,10 @@
 #define WC_BLE_CMD_SS_IMAGE_END      0x21U
 #define WC_BLE_CMD_SS_IMAGE_DELETE   0x22U
 #define WC_BLE_CMD_MEDIA_ABORT       0x26U
+#define WC_BLE_CMD_GET_FW_VERSION    0x18U
+#define WC_BLE_CMD_OTA_BEGIN         0x30U
+#define WC_BLE_CMD_OTA_END           0x31U
+#define WC_BLE_CMD_OTA_ABORT         0x32U
 #define WC_BLE_CMD_DEBUG             0x7FU
 
 #define WC_BLE_RSP_FLAG         0x80U
@@ -353,7 +358,8 @@ static void process_command(void)
         {
             bool ok = false;
 
-            if ((m_cmd_len >= 5U) && !wc_media_upload_active())
+            if ((m_cmd_len >= 5U) && !wc_media_upload_active() &&
+                !wc_ota_active())
             {
                 uint32_t total = (uint32_t)m_cmd[1] |
                                  ((uint32_t)m_cmd[2] << 8) |
@@ -361,7 +367,8 @@ static void process_command(void)
                                  ((uint32_t)m_cmd[4] << 24);
                 ok = wc_book_begin_upload(total);
             }
-            else if ((m_cmd_len >= 3U) && !wc_media_upload_active())
+            else if ((m_cmd_len >= 3U) && !wc_media_upload_active() &&
+                     !wc_ota_active())
             {
                 uint16_t total = (uint16_t)((uint16_t)m_cmd[1] |
                                             ((uint16_t)m_cmd[2] << 8));
@@ -477,7 +484,7 @@ static void process_command(void)
             bool ok = false;
 
             if ((m_cmd_len >= 3U) && !wc_book_upload_active() &&
-                !wc_media_upload_active())
+                !wc_media_upload_active() && !wc_ota_active())
             {
                 uint16_t total = (uint16_t)((uint16_t)m_cmd[1] |
                                             ((uint16_t)m_cmd[2] << 8));
@@ -509,7 +516,7 @@ static void process_command(void)
         case WC_BLE_CMD_SS_IMAGE_DELETE:
         {
             bool ok = !wc_book_upload_active() && !wc_media_upload_active() &&
-                      wc_media_delete_image();
+                      !wc_ota_active() && wc_media_delete_image();
 
             response[0] = command | WC_BLE_RSP_FLAG;
             response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
@@ -616,6 +623,69 @@ static void process_command(void)
             break;
         }
 
+        case WC_BLE_CMD_GET_FW_VERSION:
+        {
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_OK;
+            response[2] = (uint8_t)WC_FW_VERSION_MAJOR;
+            response[3] = (uint8_t)WC_FW_VERSION_MINOR;
+            response[4] = (uint8_t)WC_FW_VERSION_PATCH;
+            response[5] = (uint8_t)WC_OTA_MAX_IMAGE_SIZE;
+            response[6] = (uint8_t)(WC_OTA_MAX_IMAGE_SIZE >> 8);
+            response[7] = (uint8_t)(WC_OTA_MAX_IMAGE_SIZE >> 16);
+            response[8] = (uint8_t)(WC_OTA_MAX_IMAGE_SIZE >> 24);
+            send_response(response, 9U);
+            break;
+        }
+
+        case WC_BLE_CMD_OTA_BEGIN:
+        {
+            bool ok = false;
+
+            if ((m_cmd_len >= 9U) && !wc_book_upload_active() &&
+                !wc_media_upload_active() && !wc_ota_active())
+            {
+                uint32_t size = (uint32_t)m_cmd[1] |
+                                ((uint32_t)m_cmd[2] << 8) |
+                                ((uint32_t)m_cmd[3] << 16) |
+                                ((uint32_t)m_cmd[4] << 24);
+                uint32_t crc = (uint32_t)m_cmd[5] |
+                               ((uint32_t)m_cmd[6] << 8) |
+                               ((uint32_t)m_cmd[7] << 16) |
+                               ((uint32_t)m_cmd[8] << 24);
+                ok = wc_ota_begin(size, crc);
+            }
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            send_response(response, 2U);
+            break;
+        }
+
+        case WC_BLE_CMD_OTA_END:
+        {
+            bool ok = wc_ota_finish();
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
+            send_response(response, 2U);
+            NRF_LOG_INFO("BLE: OTA END response %u.", (unsigned)ok);
+            break;
+        }
+
+        case WC_BLE_CMD_OTA_ABORT:
+        {
+            if (wc_ota_active())
+            {
+                wc_ota_abort();
+            }
+
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_OK;
+            send_response(response, 2U);
+            break;
+        }
+
         case WC_BLE_CMD_DEBUG:
         {
             uint8_t tag = (m_cmd_len > 1U) ? m_cmd[1] : 0U;
@@ -695,6 +765,10 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
             {
                 wc_media_abort_upload();
             }
+            if (wc_ota_active())
+            {
+                wc_ota_request_abort();
+            }
             m_conn_handle = BLE_CONN_HANDLE_INVALID;
             m_rsp_notify = false;
             m_progress_notify = false;
@@ -756,7 +830,15 @@ void wc_ble_on_ble_evt(ble_evt_t const * p_ble_evt)
             }
             else if ((p_write->handle == m_data_handle) && (p_write->offset == 0U))
             {
-                if (wc_media_upload_active())
+                if (wc_ota_active())
+                {
+                    if (!wc_ota_append_chunk(p_write->data, p_write->len))
+                    {
+                        NRF_LOG_ERROR("OTA: data rejected.");
+                        wc_ota_request_abort();
+                    }
+                }
+                else if (wc_media_upload_active())
                 {
                     if (!wc_media_append_chunk(p_write->data, p_write->len))
                     {

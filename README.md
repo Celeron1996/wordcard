@@ -18,16 +18,22 @@
 
 ```
 software/
-├─ wordcard.uvprojx          Keil MDK5 工程
+├─ wordcard.uvprojx          Keil MDK5 应用工程（Bank 0 @ 0x19000）
 ├─ wordcard.uvoptx           工程选项（已配置 J-Link 调试器）
+├─ bootloader.uvprojx        Keil MDK5 Bootloader 工程（0x69000，含 UICR.BOOTADDR）
 ├─ main.c                    应用入口
-├─ epd.c / epd.h             1.54 寸六色墨水屏驱动
+├─ wc_ota.c / wc_ota.h       APP 内 OTA 接收（fstorage_sd 写 Bank 1）
+├─ wc_ota_layout.h           应用与 Bootloader 共享的 Flash 布局 / 状态页 / CRC32
+├─ bootloader/
+│  └─ bootloader_main.c      裸机双 Bank 校验复制 Bootloader（无 BLE、无签名）
+├─ epd_mono.c / epd_mono.h   1.54 寸 152×152 单色墨水屏驱动
 ├─ flash_softdevice.bat      SoftDevice 强制全片擦除+烧录脚本
 ├─ config/
 │  └─ sdk_config.h           SDK 配置（基于 ble_app_uart 示例配置裁剪）
 ├─ RTE/
 │  └─ Device/nRF52832_xxAA/  启动文件与 system_nrf52.c（来自 nRF_DeviceFamilyPack 8.40.3）
-└─ _build/                   编译输出（wordcard.hex / .axf / .map 等）
+├─ _build/                   应用编译输出（wordcard.hex / .axf / .map / .bin）
+└─ _build_bootloader/        Bootloader 编译输出（bootloader.hex / .axf / .map）
 ```
 
 ## 环境要求
@@ -56,10 +62,38 @@ software/
 
 编译输出在 `_build\`，其中 `wordcard.hex` 可直接用于下载。
 
+**生成 OTA 固件包**（APP 选择的 `wordcard.bin`）：
+
+```powershell
+python tools\build_fw.py
+```
+
+脚本会编译应用并调用 Keil `fromelf` 生成 `_build\wordcard.bin`，同时打印字节数与 CRC32。
+也可以手动执行：
+
+```powershell
+& "C:\Users\zhusl\AppData\Local\Keil_v5\ARM\ARMC5\bin\fromelf.exe" --bin --output _build\wordcard.bin _build\wordcard.axf
+```
+
+Bootloader 使用 `bootloader.uvprojx`（目标名 `wordcard`，输出 `_build_bootloader\bootloader.hex`）：
+
+```powershell
+& "C:\Users\zhusl\AppData\Local\Keil_v5\UV4\UV4.exe" -r bootloader.uvprojx -t wordcard -j0
+```
+
 ## 下载与运行
 
+首次烧录（或 Bootloader 变更时）需要烧录 Bootloader 和当前应用各一次：
+
 1. 确认 J-Link 已连接开发板（SWD）。
-2. 选择目标 `wordcard`，点击 `Flash -> Download`（F8）。
+2. 在 J-Link Commander 中依次执行（或使用 Keil 分别下载两个工程）：
+   ```
+   loadfile _build_bootloader\bootloader.hex
+   loadfile _build\wordcard.hex
+   ```
+3. Bootloader 的 hex 已包含 `UICR.BOOTADDR = 0x00069000`，复位后由 Bootloader
+   启动 Bank 0 应用。之后的应用固件升级全部走 APP OTA，不需要再次烧录 Bootloader。
+4. 如果 SoftDevice 被擦除，需要先按下一节重新烧录 S112。
 
 > 工程里的调试器设置沿用了参考工程：J-Link，序列号 `69512010`。  
 > 如果换成其他 J-Link，打开 `Options for Target -> Debug -> Settings` 重新选择探针即可。
@@ -97,21 +131,36 @@ flash_softdevice.bat
 2. 烧录 `s112_nrf52_7.2.0_softdevice.hex`
 3. 复位运行
 
-这个脚本会擦除整个芯片，所以执行完要再下载一次 `wordcard` 应用。
+这个脚本会擦除整个芯片，所以执行完要重新下载 `bootloader.hex` 和 `wordcard.hex`
+（Bootloader hex 内含 `UICR.BOOTADDR`，两者缺一不可）。
 
 > 原因：`nrf52xxx.flm` 检测到芯片里已有 SoftDevice 时会拒绝擦写
 > `0x00000000 - 0x00018FFF` 区域；应用目标从 `0x00019000` 开始，所以应用
 > 下载正常。SoftDevice 目标必须换用 `nrf52xxx_sde.flm`，或者先做一次
 > ERASEALL。
 
-### 内存布局
+### 内存布局（内部 Flash 双 Bank OTA）
 
-工程已按 S112 7.2.0 的要求设置：
+nRF52832 内部 512 KB Flash 分区（SoftDevice 固定 100 KB）：
 
-- 应用 Flash 起始地址：`0x00019000`
-- 应用 RAM 起始地址：`0x200022C8`
-- Flash 可用：`0x00019000 + 0x00067000`
-- RAM 可用：`0x200022C8 + 0x0000DD38`
+| 区域 | 起始地址 | 大小 | 说明 |
+|---|---|---|---|
+| MBR + S112 SoftDevice 7.2.0 | `0x00000000` | `0x19000` (100 KB) | 不随 OTA 改变 |
+| Bank 0（当前运行应用） | `0x00019000` | `0x28000` (160 KB) | 应用始终链接到该地址 |
+| Bank 1（OTA 暂存） | `0x00041000` | `0x28000` (160 KB) | APP 运行时通过 fstorage_sd 写入 |
+| Bootloader | `0x00069000` | `0x16000` (88 KB 上限) | 裸机、无 BLE、实际约 2 KB |
+| OTA 状态页 | `0x0007F000` | `0x1000` (4 KB) | `wc_ota_state_t`，含 magic/mode/size/crc/state_crc |
+| UICR.BOOTADDR | `0x10001014` | 4 B | `0x00069000`（由 bootloader.hex 写入） |
+
+Bootloader 每次复位检查状态页：若为 `PENDING` 且 Bank 1 的 CRC32 校验通过，
+则逐页擦除并复制 Bank 1 到 Bank 0，再次校验后把状态写为 `ACTIVE` 并启动应用；
+若复制/供电中断，Bank 1 仍保留，下次复位会重新复制。没有状态页（首次 J-Link
+烧录）或状态无效时，只要 Bank 0 向量表合法就直接启动。无签名、无加密、无配对。
+
+RAM（S112 7.2.0 + 应用链接配置）：
+
+- 应用 RAM 起始地址：`0x20002548`（BLE 栈启用后实际值，链接器预留 `0x20002548 + 0x0000DAB8`）
+- 应用 Flash 可用：`0x00019000 + 0x00028000`（160 KB，当前应用约 90 KB）
 
 ## UART 日志（串口）
 
@@ -348,7 +397,7 @@ epd_sleep();                // 深度睡眠
 | Response | `41430003-...` | Notify | 命令响应 |
 | Progress | `41430004-...` | Read/Notify | 进度、熟悉位图 |
 | Info | `41430005-...` | Read | 设备/词书摘要 |
-| Data | `41430006-...` | Write / Write no response | 词书上传原始字节 |
+| Data | `41430006-...` | Write / Write no response | 词书、屏保图片、OTA 固件流式字节 |
 
 命令格式（写入 Command）：
 
@@ -368,10 +417,14 @@ epd_sleep();                // 深度睡眠
 | `15` DELETE_BOOK | 书 ID 低/高 | `95 00` 或 `95 01` |
 | `16` GET_BOOK_TITLE | 书 ID 低/高、offset | `96 00` + 总长度 + offset + 最多 16 字节标题分片；不存在返回 `96 01` |
 | `17` GET_STORAGE | 无 | `97 00` + total/used/free 各 u32 LE（free 为预留 LittleFS 3 块后的安全可写字节） |
+| `18` GET_FW_VERSION | 无 | `98 00` + major、minor、patch + 最大 OTA 字节数 u32 LE（响应 9 字节） |
 | `20` SS_IMAGE_BEGIN | 长度低/高（2888） | `A0 00` 或 `A0 01` |
 | `21` SS_IMAGE_END | 无 | `A1 00` 或 `A1 01` |
 | `22` SS_IMAGE_DELETE | 无 | `A2 00` 或 `A2 01` |
 | `26` MEDIA_ABORT | 无 | `A6 00` |
+| `30` OTA_BEGIN | 固件长度 u32 LE、CRC32 u32 LE（共 9 字节；校验 64..163840 字节并擦除 Bank 1 所需页） | `B0 00` 或 `B0 01` |
+| `31` OTA_END | 无（校验收到的长度/CRC32/向量表，写入 PENDING 状态页） | `B1 00` 或 `B1 01`；成功后约 600 ms 自动复位 |
+| `32` OTA_ABORT | 无 | `B2 00` |
 
 `05`（APP 切换模式）已移除，模式改由设备端长按 × 3 秒切换。
 `7F` 为测试调试命令（无响应，仅在固件日志打印 `DBG:` 行，供 ESP32 测试主机使用）。
@@ -399,6 +452,29 @@ LittleFS 内部 3 个块），APP 下载前先查询容量判断是否足够，�
 
 Flash 容量按 JEDEC ID 自动识别：W25Q16 为 2 MB（512 块），W25Q128 为 16 MB（4096 块），
 文件系统容量查询和下载检查均基于实际检测到的容量。
+
+### OTA 固件升级（APP-only，无签名）
+
+升级由当前运行的应用直接通过现有 BLE 服务接收，无需专门的 DFU 广播或密钥：
+
+1. APP 选择 `_build\wordcard.bin`（应用 `.bin`，不含 SoftDevice 起始偏移，最大 160 KB），
+   计算标准 CRC-32。
+2. `OTA_BEGIN(size, crc)`：固件检查无词书/屏保/OTA 传输冲突，擦除 Bank 1 中
+   `ceil(size / 4096)` 个页后返回 `B0 00`。擦除通过 SoftDevice fstorage API
+   同步完成（BLE 中断仍由协议栈处理）。
+3. APP 通过 Data 特征发送固件字节（write with response，每包最多 240 字节，40 ms 间隔）。
+   固件写入 1 KB 环形缓冲，主循环以 256 字节对齐块写入 Bank 1 并增量计算 CRC32；
+   每 4 KB 在串口日志打印进度。
+4. `OTA_END`：刷完剩余缓冲，核对长度、CRC32，并检查 Bank 1 镜像向量表
+   （初始 SP 位于 `0x20000000..0x20010000` 且 4 字节对齐，复位向量落在 Bank 0 地址范围）。
+   通过后把 `wc_ota_state_t`（mode=`PENDING`）写入 `0x7F000` 状态页，返回 `B1 00`，
+   600 ms 后复位进入 Bootloader。
+5. Bootloader 校验 Bank 1 CRC32，复制到 Bank 0 并再次校验，写状态页 `ACTIVE` 后
+   跳转 SoftDevice 启动新应用；APP 自动重连并读取 `GET_FW_VERSION` 确认新版本。
+6. 任一步失败、CRC 不符、APP 断开或断电：应用立即放弃本次上传（`B2` / 断连中止），
+   Bank 0 旧应用保持不变；仅当 `OTA_END` 成功写入状态页后才会复位。Bootloader
+   复制过程中断电时 Bank 1 仍完整，下次复位会重新复制。
+
 包格式 `WCB1`：
 
 ```text
@@ -481,8 +557,19 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 ## 当前验证结果
 
 - 编译：0 Error(s), 0 Warning(s)
-- 当前词卡 UI + LittleFS + BLE 固件：Code = 50,776 B，RO-data = 34,744 B，
-  RW-data = 428 B，ZI-data = 50,116 B（应用 RAM 起点 0x20002548，剩余约 5.4 KB）
+- 当前词卡 UI + LittleFS + BLE + OTA 固件：Code = 55,824 B，RO-data = 35,024 B，
+  RW-data = 516 B，ZI-data = 51,572 B（应用 RAM 起点 0x20002548，剩余约 3.9 KB）
+- Bootloader：Code = 1,496 B，RO-data = 544 B，RW-data = 8 B，ZI-data = 1,028 B，
+  位于 `0x69000`，hex 已写入 `UICR.BOOTADDR = 0x69000`
+- 双 Bank Bootloader 自动化验证：J-Link 将 90,980 字节应用镜像写入 Bank 1 并写
+  `PENDING` 状态页后复位，Bootloader 校验 CRC32（`0x6BD0BF89`）、复制到 Bank 0、
+  更新状态页为 `ACTIVE` 并成功启动应用（串口输出 `firmware 1.4.0`）
+- OTA 端到端自动化验证（ESP32-S3 BLE 主机）：`GET_FW_VERSION` 返回 `1.4.0`、
+  max=163840；`OTA_BEGIN(90980, 0x6BD0BF89)` 擦除 23 页约 0.7 s；Data 特征按
+  240 字节 / 40 ms 流式上传全部 90,980 字节约 33.4 s；`OTA_END` 校验通过并返回
+  `B1 00`，600 ms 后复位；Bootloader 复制 + 校验 Bank 0 后启动应用，状态页为
+  `ACTIVE`（size=0x16364, crc=0x6BD0BF89）；主机自动重连并再次收到 9 字节固件版本
+  响应，应用读取/合并词书与进度均保持正常
 - 流式大词书验证：上传 29918 字节（1000 词 / 50 字形，超过旧 16KB/32 词限制）成功，
   校验+重命名+重建索引共约 317 ms；`GET_INFO` 返回词数 1000（版本 2 格式），
   UI 显示 `STUDY word 1/1000`，按需读词/字形渲染正常；历史 10 本旧词书流式合并为 80 词
@@ -499,7 +586,7 @@ C:\Users\zhusl\AppData\Local\Keil_v5\ARM\Segger
 - 刷词模式直接显示中文释义；“下一词/上一词/休息一下”的“一”已按字面居中
 - BLE 词书上传已验证：8 个词、23 个中文字形、1193 字节；多本词书上传后自动合并为总词书
 - 动态词书管理已验证：删除全部旧词书后连续上传 5 本成功（无 4 槽限制），分页列表
-  正确返回总数/首页 4 条；删除 book1 后再次上传复用 book1；`GET_STORAGE` 返回
+  正确返回总数/每页 3 条；删除 book1 后再次上传复用 book1；`GET_STORAGE` 返回
   total=2097152、used/free 动态变化
 - 删除或上传后自动重建合并词书并重置学习进度
 - 切换 LFRC 后，SPI Flash 读写/擦除后的 BLE 通知延迟由数秒降至约 15–50 ms，

@@ -1,5 +1,6 @@
 # Keil / build output
 _build/
+_build_bootloader/
 
 # J-Link / Keil generated user files
 JLinkLog.txt

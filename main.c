@@ -40,6 +40,7 @@
 #include "wc_button.h"
 #include "wc_flash.h"
 #include "wc_media.h"
+#include "wc_ota.h"
 #include "wc_store.h"
 #include "wc_ui.h"
 
@@ -196,7 +197,10 @@ static void advertising_start(void)
 int main(void)
 {
     log_init();
-    NRF_LOG_INFO("WordCard minimal example started.");
+    NRF_LOG_INFO("WordCard started, firmware %u.%u.%u.",
+                 (unsigned)WC_FW_VERSION_MAJOR,
+                 (unsigned)WC_FW_VERSION_MINOR,
+                 (unsigned)WC_FW_VERSION_PATCH);
 
     nrf_gpio_cfg_output(LED_STATUS);
     nrf_gpio_pin_clear(LED_STATUS);
@@ -212,6 +216,7 @@ int main(void)
 
     wc_flash_init();
     NRF_LOG_FLUSH();
+    wc_ota_init();
     wc_store_init();
     wc_book_init();
     wc_media_init();
@@ -237,6 +242,7 @@ int main(void)
         }
 
         wc_ble_process();
+        wc_ota_process();
         wc_book_process_upload();
 
         while (wc_button_get_event(&event))
@@ -249,7 +255,7 @@ int main(void)
             wc_app_handle_button(event.id, event.gesture);
         }
 
-        if (!wc_book_upload_active() && wc_app_take_dirty())
+        if (!wc_book_upload_active() && !wc_ota_active() && wc_app_take_dirty())
         {
             wc_ui_render(wc_app_state());
             wc_ble_notify_progress();
