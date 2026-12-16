@@ -41,6 +41,7 @@
 #define WC_BLE_CMD_DELETE_BOOK       0x15U
 #define WC_BLE_CMD_GET_BOOK_TITLE    0x16U
 #define WC_BLE_CMD_GET_STORAGE       0x17U
+#define WC_BLE_CMD_GET_BOOK_META     0x19U
 #define WC_BLE_CMD_SS_IMAGE_BEGIN    0x20U
 #define WC_BLE_CMD_SS_IMAGE_END      0x21U
 #define WC_BLE_CMD_SS_IMAGE_DELETE   0x22U
@@ -588,6 +589,50 @@ static void process_command(void)
                 response[2] = (uint8_t)title_len;
                 response[3] = offset;
                 rsp_len = (uint16_t)(4U + chunk_len);
+            }
+
+            send_response(response, rsp_len);
+            break;
+        }
+
+        case WC_BLE_CMD_GET_BOOK_META:
+        {
+            response[0] = command | WC_BLE_RSP_FLAG;
+            response[1] = WC_BLE_STATUS_INVALID;
+            uint16_t rsp_len = 2U;
+
+            if (m_cmd_len >= 6U)
+            {
+                uint16_t id = (uint16_t)((uint16_t)m_cmd[1] |
+                                         ((uint16_t)m_cmd[2] << 8));
+                uint8_t field = m_cmd[3];
+                uint16_t offset = (uint16_t)((uint16_t)m_cmd[4] |
+                                             ((uint16_t)m_cmd[5] << 8));
+
+                if (wc_book_has_id(id))
+                {
+                    char chunk[WC_BLE_MAX_VALUE - 6U + 1U];
+                    uint16_t total = wc_book_copy_meta(id, field, offset,
+                                                       chunk,
+                                                       (uint16_t)sizeof(chunk));
+                    uint16_t chunk_len = (uint16_t)strlen(chunk);
+
+                    if (chunk_len > (WC_BLE_MAX_VALUE - 6U))
+                    {
+                        chunk_len = (uint16_t)(WC_BLE_MAX_VALUE - 6U);
+                    }
+
+                    response[1] = WC_BLE_STATUS_OK;
+                    response[2] = (uint8_t)total;
+                    response[3] = (uint8_t)(total >> 8);
+                    response[4] = (uint8_t)offset;
+                    response[5] = (uint8_t)(offset >> 8);
+                    if (chunk_len > 0U)
+                    {
+                        memcpy(&response[6], chunk, chunk_len);
+                    }
+                    rsp_len = (uint16_t)(6U + chunk_len);
+                }
             }
 
             send_response(response, rsp_len);

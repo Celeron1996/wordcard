@@ -417,6 +417,7 @@ epd_sleep();                // 深度睡眠
 | `15` DELETE_BOOK | 书 ID 低/高 | `95 00` 或 `95 01` |
 | `16` GET_BOOK_TITLE | 书 ID 低/高、offset | `96 00` + 总长度 + offset + 最多 16 字节标题分片；不存在返回 `96 01` |
 | `17` GET_STORAGE | 无 | `97 00` + total/used/free 各 u32 LE（free 为预留 LittleFS 3 块后的安全可写字节） |
+| `19` GET_BOOK_META | 书 ID 低/高、field（1=UID，2=image_url）、offset 低/高（共 6 字节） | `99 00` + 总长度 u16 LE + offset u16 LE + 最多 14 字节 UTF-8 分片；旧格式书该字段为空串返回总长度 0；书不存在返回 `99 01` |
 | `18` GET_FW_VERSION | 无 | `98 00` + major、minor、patch + 最大 OTA 字节数 u32 LE（响应 9 字节） |
 | `20` SS_IMAGE_BEGIN | 长度低/高（2888） | `A0 00` 或 `A0 01` |
 | `21` SS_IMAGE_END | 无 | `A1 00` 或 `A1 01` |
@@ -438,8 +439,11 @@ LittleFS 内部 3 个块），APP 下载前先查询容量判断是否足够，�
 `LIST_BOOKS(offset)` 分页返回：
 `93 00, total_lo, total_hi, offset_lo, offset_hi, n, n × (id_lo, id_hi, word_count_lo, word_count_hi)`，
 每页最多 3 本（响应不超过 20 字节）；APP 按 offset 翻页直到取完。
-`GET_BOOK_TITLE(id, offset)` 和 `DELETE_BOOK(id)` 均使用 16 位书 ID。
-删除前者先通过分页列表获取所有书 ID，删除后重建词书索引；所有已存词书默认合并参与学习。
+`GET_BOOK_TITLE(id, offset)`、`GET_BOOK_META(id, field, offset)` 和 `DELETE_BOOK(id)`
+均使用 16 位书 ID。删除前者先通过分页列表获取所有书 ID，删除后重建词书索引；所有已存词书
+默认合并参与学习。`GET_BOOK_META` 用于按 offset 分片读取 WCB v3 词书的唯一 UID 字符串
+（field=1，最长 63 字节）和封面图片 URL 字符串（field=2，最长 255 字节）；旧版 WCB v1/v2
+词书仍可正常加载学习，但读取这两个字段会返回空串（总长度 0）。
 
 词书下载流程：`GET_STORAGE` 容量检查 → `BEGIN_UPLOAD(u32 total)` → 通过 Data 特征发送原始包
 （MTU 协商后每包最多 240 字节，write with response，40 ms 间隔）→ `END_UPLOAD`。
@@ -479,18 +483,22 @@ Flash 容量按 JEDEC ID 自动识别：W25Q16 为 2 MB（512 块），W25Q128 �
 
 ```text
 4B  magic "WCB1"
-2B  version = 1 或 2
+2B  version = 1 / 2 / 3
 2B  word_count
 2B  glyph_count
 2B  reserved
-    [仅 version 2] title\0                      UTF-8，固件最多保存 48 字节
+    [version >= 2] title\0                      UTF-8，固件最多保存 48 字节
+    [version >= 3] uid\0                        UTF-8 唯一 UID，最长 63 字节
+    [version >= 3] image_url\0                  封面图片 URL，最长 255 字节
     word_count × (word\0 phonetic\0 meaning\0)   UTF-8
     glyph_count × (u32 codepoint, u8 w, u8 h, u8 advance, u8 reserved,
                    bitmap rows, MSB-first, padded to byte)
 ```
 
-version 1 旧格式继续兼容（无标题）；version 2 增加词书标题。合并后的内部词包仍使用
-version 1。`GET_BOOK_TITLE` 返回标题分片，APP 按 offset 依次请求并拼接 UTF-8 标题。
+version 1 旧格式继续兼容（无标题）；version 2 增加词书标题；version 3 增加唯一 UID 与
+封面图片 URL（字段缺失/旧格式时 `GET_BOOK_META` 返回空串）。合并后的内部词包仍使用
+version 1。`GET_BOOK_TITLE` 返回标题分片，`GET_BOOK_META` 返回 UID / image_url 分片，
+APP 按 offset 依次请求并拼接 UTF-8 字符串。
 墨水屏已取消“每 10 次局部刷新自动全刷”的周期性机制：仅在**进入屏保**和**退出屏保**时
 执行一次全刷（约 1.9 秒），学习/刷词过程中的翻词、揭晓、切模式均使用局部刷新。
 

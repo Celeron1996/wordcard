@@ -13,6 +13,7 @@
 #define WC_BOOK_HEADER         12U
 #define WC_BOOK_VERSION_BASIC  1U
 #define WC_BOOK_VERSION_TITLE  2U
+#define WC_BOOK_VERSION_META   3U
 #define WC_BOOK_TITLE_SCAN_MAX 256U
 #define WC_BOOK_ID_MAX         0xFFFEU
 
@@ -34,6 +35,7 @@ typedef struct
 
 typedef struct
 {
+    uint16_t version;
     uint16_t word_count;
     uint16_t glyph_count;
 } book_header_t;
@@ -353,7 +355,85 @@ static bool stream_seek(book_stream_t * s, uint32_t offset)
 }
 
 
-static bool read_book_header(book_stream_t * s, book_header_t * header)
+static bool skip_cstr_limited(book_stream_t * s, uint32_t max_len)
+{
+    uint32_t len = 0U;
+
+    for (;;)
+    {
+        uint8_t byte;
+
+        if (!stream_read(s, &byte, 1U))
+        {
+            return false;
+        }
+
+        if (byte == 0U)
+        {
+            return true;
+        }
+
+        if (len >= max_len)
+        {
+            return false;
+        }
+        len++;
+    }
+}
+
+
+static bool copy_cstr_slice(book_stream_t * s, uint32_t max_len,
+                            uint16_t offset, char * out, uint16_t out_size,
+                            uint16_t * total_out)
+{
+    uint32_t len = 0U;
+    uint32_t o = 0U;
+
+    if ((out != NULL) && (out_size > 0U))
+    {
+        out[0] = '\0';
+    }
+
+    for (;;)
+    {
+        uint8_t byte;
+
+        if (!stream_read(s, &byte, 1U))
+        {
+            return false;
+        }
+
+        if (byte == 0U)
+        {
+            break;
+        }
+
+        if (len >= max_len)
+        {
+            return false;
+        }
+
+        if ((out != NULL) && (out_size > 1U) &&
+            (len >= (uint32_t)offset) && ((o + 1U) < (uint32_t)out_size))
+        {
+            out[o++] = (char)byte;
+        }
+        len++;
+    }
+
+    if ((out != NULL) && (out_size > 0U))
+    {
+        out[o] = '\0';
+    }
+    if (total_out != NULL)
+    {
+        *total_out = (uint16_t)len;
+    }
+    return true;
+}
+
+
+static bool read_header_raw(book_stream_t * s, book_header_t * header)
 {
     uint8_t hdr[WC_BOOK_HEADER];
 
@@ -371,30 +451,10 @@ static bool read_book_header(book_stream_t * s, book_header_t * header)
     uint16_t version = get_u16(&hdr[4]);
 
     if ((version != WC_BOOK_VERSION_BASIC) &&
-        (version != WC_BOOK_VERSION_TITLE))
+        (version != WC_BOOK_VERSION_TITLE) &&
+        (version != WC_BOOK_VERSION_META))
     {
         return false;
-    }
-
-    if (version == WC_BOOK_VERSION_TITLE)
-    {
-        uint32_t title_len = 0;
-
-        for (;;)
-        {
-            uint8_t byte;
-
-            if (!stream_read(s, &byte, 1U) ||
-                (++title_len > WC_BOOK_TITLE_SCAN_MAX))
-            {
-                return false;
-            }
-
-            if (byte == 0U)
-            {
-                break;
-            }
-        }
     }
 
     uint16_t words = get_u16(&hdr[6]);
@@ -406,9 +466,45 @@ static bool read_book_header(book_stream_t * s, book_header_t * header)
         return false;
     }
 
+    header->version = version;
     header->word_count = words;
     header->glyph_count = glyphs;
     return true;
+}
+
+
+static bool skip_book_meta(book_stream_t * s, const book_header_t * header)
+{
+    if ((header->version == WC_BOOK_VERSION_TITLE) ||
+        (header->version == WC_BOOK_VERSION_META))
+    {
+        if (!skip_cstr_limited(s, WC_BOOK_TITLE_SCAN_MAX))
+        {
+            return false;
+        }
+    }
+
+    if (header->version == WC_BOOK_VERSION_META)
+    {
+        if (!skip_cstr_limited(s, WC_BOOK_UID_MAX) ||
+            !skip_cstr_limited(s, WC_BOOK_IMAGE_URL_MAX))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+static bool read_book_header(book_stream_t * s, book_header_t * header)
+{
+    if (!read_header_raw(s, header))
+    {
+        return false;
+    }
+
+    return skip_book_meta(s, header);
 }
 
 
@@ -1105,7 +1201,8 @@ static uint16_t read_book_word_count(uint16_t id)
     uint16_t version = get_u16(&hdr[4]);
 
     if ((version != WC_BOOK_VERSION_BASIC) &&
-        (version != WC_BOOK_VERSION_TITLE))
+        (version != WC_BOOK_VERSION_TITLE) &&
+        (version != WC_BOOK_VERSION_META))
     {
         return 0U;
     }
@@ -1612,10 +1709,17 @@ uint16_t wc_book_copy_title(uint16_t id, char * out, uint16_t out_size)
     int got = wc_store_file_read(&file, buf, sizeof(buf));
     (void)wc_store_file_close(&file);
 
-    if ((got < (int)WC_BOOK_HEADER) ||
-        (buf[0] != 'W') || (buf[1] != 'C') ||
+    if (got < (int)WC_BOOK_HEADER)
+    {
+        return 0U;
+    }
+
+    uint16_t version = get_u16(&buf[4]);
+
+    if ((buf[0] != 'W') || (buf[1] != 'C') ||
         (buf[2] != 'B') || (buf[3] != '1') ||
-        (get_u16(&buf[4]) != WC_BOOK_VERSION_TITLE))
+        ((version != WC_BOOK_VERSION_TITLE) &&
+         (version != WC_BOOK_VERSION_META)))
     {
         return 0U;
     }
@@ -1631,4 +1735,65 @@ uint16_t wc_book_copy_title(uint16_t id, char * out, uint16_t out_size)
 
     return utf8_copy_trunc(out, out_size, (const char *)title,
                            (uint32_t)(nul - title));
+}
+
+
+uint16_t wc_book_copy_meta(uint16_t id, uint8_t field, uint16_t offset,
+                           char * out, uint16_t out_size)
+{
+    if ((out == NULL) || (out_size == 0U))
+    {
+        return 0U;
+    }
+
+    out[0] = '\0';
+
+    char name[20];
+    book_name(id, false, name, sizeof(name));
+
+    book_stream_t stream;
+
+    if (!stream_open(&stream, name))
+    {
+        return 0U;
+    }
+
+    book_header_t header;
+    uint16_t total = 0U;
+    bool ok = read_header_raw(&stream, &header);
+
+    if (ok && (header.version != WC_BOOK_VERSION_META))
+    {
+        ok = false;
+    }
+
+    if (ok)
+    {
+        ok = skip_cstr_limited(&stream, WC_BOOK_TITLE_SCAN_MAX);
+    }
+
+    if (ok && (field == WC_BOOK_META_UID))
+    {
+        ok = copy_cstr_slice(&stream, WC_BOOK_UID_MAX, offset,
+                             out, out_size, &total);
+    }
+    else if (ok && (field == WC_BOOK_META_IMAGE_URL))
+    {
+        ok = skip_cstr_limited(&stream, WC_BOOK_UID_MAX) &&
+             copy_cstr_slice(&stream, WC_BOOK_IMAGE_URL_MAX, offset,
+                             out, out_size, &total);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    stream_close(&stream);
+
+    if (!ok)
+    {
+        out[0] = '\0';
+        return 0U;
+    }
+    return total;
 }

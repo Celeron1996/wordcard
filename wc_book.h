@@ -10,10 +10,15 @@
 #define WC_BOOK_MAX_TOTAL_WORDS     8192U
 #define WC_BOOK_MAX_TOTAL_GLYPHS    2048U
 #define WC_BOOK_TITLE_MAX           48U
+#define WC_BOOK_UID_MAX             63U
+#define WC_BOOK_IMAGE_URL_MAX       255U
 #define WC_BOOK_LIST_PAGE_MAX       3U
 #define WC_BOOK_WORD_MAX_LEN        63U
 #define WC_BOOK_PHONETIC_MAX_LEN    63U
 #define WC_BOOK_MEANING_MAX_LEN     255U
+
+#define WC_BOOK_META_UID            1U
+#define WC_BOOK_META_IMAGE_URL      2U
 
 typedef struct
 {
@@ -42,5 +47,13 @@ bool wc_book_list_page(uint16_t offset, uint8_t max_entries,
 bool wc_book_has_id(uint16_t id);
 /* Copies the book title (UTF-8, truncated at a character boundary). */
 uint16_t wc_book_copy_title(uint16_t id, char * out, uint16_t out_size);
+/*
+ * Reads one metadata string (WC_BOOK_META_UID or WC_BOOK_META_IMAGE_URL)
+ * starting at byte offset. Returns the full field length in bytes (0 when the
+ * field is empty or the book uses a legacy format) and writes a NUL-terminated
+ * slice into out (up to out_size - 1 bytes).
+ */
+uint16_t wc_book_copy_meta(uint16_t id, uint8_t field, uint16_t offset,
+                           char * out, uint16_t out_size);
 
 #endif /* WC_BOOK_H */
