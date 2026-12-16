@@ -84,6 +84,12 @@ typedef struct
 } word_scan_ctx_t;
 
 static wc_wordbook_t m_book;
+static const wc_wordbook_t m_empty_book =
+{
+    .title = "",
+    .words = NULL,
+    .count = 0U,
+};
 static uint16_t m_total_words;
 static uint16_t m_glyph_count;
 static bool m_uploaded;
@@ -1035,13 +1041,7 @@ bool wc_book_get_word(uint16_t index, wc_word_t * out)
 
     if (!m_uploaded)
     {
-        if (index >= wc_demo_book.count)
-        {
-            return false;
-        }
-
-        *out = wc_demo_book.words[index];
-        return true;
+        return false;
     }
 
     if (index >= m_total_words)
@@ -1288,7 +1288,7 @@ void wc_book_init(void)
 
     if (!wc_store_ready())
     {
-        NRF_LOG_INFO("BOOK: no filesystem, using demo book.");
+        NRF_LOG_INFO("BOOK: no filesystem, empty book.");
         return;
     }
 
@@ -1308,11 +1308,11 @@ void wc_book_init(void)
         clear_book();
         if (book_count == 0U)
         {
-            NRF_LOG_INFO("BOOK: no uploaded books, using demo.");
+            NRF_LOG_INFO("BOOK: no uploaded books, empty book.");
         }
         else
         {
-            NRF_LOG_ERROR("BOOK: failed to build deck, using demo.");
+            NRF_LOG_ERROR("BOOK: failed to build deck, empty book.");
         }
         return;
     }
@@ -1325,7 +1325,7 @@ void wc_book_init(void)
 
 const wc_wordbook_t * wc_book_active(void)
 {
-    return m_uploaded ? &m_book : &wc_demo_book;
+    return m_uploaded ? &m_book : &m_empty_book;
 }
 
 

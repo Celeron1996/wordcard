@@ -105,7 +105,7 @@ static int16_t first_unfamiliar(void)
 
 static void save_progress(void)
 {
-    if (!wc_store_ready())
+    if (!wc_store_ready() || (m_app.book->count == 0U))
     {
         return;
     }
@@ -208,6 +208,18 @@ static void mark_familiar(void)
 void wc_app_reset_progress(void)
 {
     reset_idle();
+
+    if (m_app.book->count == 0U)
+    {
+        m_app.index = 0;
+        m_app.revealed = false;
+        m_app.result = WC_RESULT_NONE;
+        m_app.complete = true;
+        m_app.dirty = true;
+        NRF_LOG_INFO("No wordbooks to reset, staying on completion page.");
+        return;
+    }
+
     memset(m_app.familiar, 0, sizeof(m_app.familiar));
     m_app.complete = false;
     begin_word(0);
@@ -318,7 +330,7 @@ void wc_app_init(void)
 
 void wc_app_adopt_book(const wc_wordbook_t * book)
 {
-    if ((book == NULL) || (book->count == 0U))
+    if (book == NULL)
     {
         return;
     }
@@ -329,13 +341,18 @@ void wc_app_adopt_book(const wc_wordbook_t * book)
     m_app.index = 0;
     m_app.revealed = false;
     m_app.result = WC_RESULT_NONE;
-    m_app.complete = false;
+    m_app.complete = (book->count == 0U);
     m_app.screensaver = false;
     m_app.idle_seconds = 0;
     m_app.dirty = true;
-    save_progress();
 
-    NRF_LOG_INFO("BOOK: adopted %u words.", (unsigned)book->count);
+    if (book->count > 0U)
+    {
+        save_progress();
+    }
+
+    NRF_LOG_INFO("BOOK: adopted %u words (complete=%u).",
+                 (unsigned)book->count, (unsigned)m_app.complete);
 }
 
 
