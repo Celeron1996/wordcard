@@ -116,6 +116,13 @@ static void epd_mono_write_frame(void)
 }
 
 
+static void epd_mono_write_old_frame(void)
+{
+    epd_mono_write_cmd(0x26);
+    epd_mono_write_data(m_fb, sizeof(m_fb));
+}
+
+
 static void epd_mono_update_full(void)
 {
     epd_mono_write_cmd(0x22);
@@ -335,11 +342,41 @@ void epd_mono_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, epd_mono
 }
 
 
+static void epd_mono_full_prepare(void)
+{
+    epd_mono_hw_reset();
+
+    epd_mono_write_cmd(0x12); /* SW reset */
+    if (!epd_mono_wait_busy(EPD_MONO_BUSY_TIMEOUT_MS))
+    {
+        NRF_LOG_ERROR("MONO EPD full prepare busy timeout.");
+    }
+}
+
+
 void epd_mono_show_full(void)
 {
+    /*
+     * Reset the controller before a full update so the full waveform always
+     * runs from a clean state even after many partial refreshes.
+     */
+    epd_mono_full_prepare();
     epd_mono_write_frame();
     epd_mono_update_full();
-    NRF_LOG_INFO("MONO EPD full refresh done.");
+
+    /*
+     * A full update replaces the active fast LUT in the controller. Reload
+     * the fast/partial LUT (without updating the panel) and synchronize both
+     * RAM planes with the frame now on screen, so the next partial update has
+     * a clean baseline and does not leave ghosting.
+     */
+    epd_mono_fast_mode1_init();
+    epd_mono_write_cmd(0x3C);
+    epd_mono_write_data_byte(0x05);
+    epd_mono_write_frame();
+    epd_mono_write_old_frame();
+
+    NRF_LOG_INFO("MONO EPD full refresh done (partial baseline restored).");
 }
 
 
@@ -375,6 +412,8 @@ void epd_mono_show_partial(void)
 {
     epd_mono_write_frame();
     epd_mono_update_partial();
+    /* Keep the previous-frame RAM plane in sync for the next partial update. */
+    epd_mono_write_old_frame();
     NRF_LOG_INFO("MONO EPD partial refresh done.");
 }
 
