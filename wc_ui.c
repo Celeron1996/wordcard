@@ -248,6 +248,24 @@ static void draw_meaning(const wc_app_t * app)
 }
 
 
+static void draw_reveal_mark(const wc_app_t * app)
+{
+    if (!app->revealed || (app->mode != WC_MODE_STUDY))
+    {
+        return;
+    }
+
+    if (app->result == WC_RESULT_KNOWN)
+    {
+        text_center(WC_FONT_LAT24, WC_FONT_LAT24, 120, "✓", EPD_MONO_BLACK);
+    }
+    else if (app->result == WC_RESULT_UNKNOWN)
+    {
+        text_center(WC_FONT_LAT24, WC_FONT_LAT24, 120, "×", EPD_MONO_BLACK);
+    }
+}
+
+
 static void draw_completion(const wc_app_t * app)
 {
     char stats[16];
@@ -325,6 +343,7 @@ void wc_ui_render(const wc_app_t * app)
         {
             draw_word(app);
             draw_meaning(app);
+            draw_reveal_mark(app);
         }
     }
 

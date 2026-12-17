@@ -49,6 +49,8 @@ BASELINES = {"lat12": 10, "lat14": 11, "lat16": 13, "lat24": 21}
 
 EXTRA_LATIN = [0x2713, 0x00D7]  # check mark and multiplication sign
 EXTRA_TEXT = "əˈɪʊʌɔæɑɜɒɛʃʒθðŋːˌˈ"  # common IPA symbols for uploaded wordbooks
+# Full IPA Extensions + Spacing Modifier Letters blocks (covers ɡ ɹ ɾ ʔ ʤ ʧ etc.)
+IPA_RANGES = [(0x0250, 0x02FF)]
 
 
 def collect_codepoints():
@@ -66,6 +68,10 @@ def collect_codepoints():
     for ch in EXTRA_TEXT:
         if ord(ch) not in latin:
             latin.append(ord(ch))
+    for start, end in IPA_RANGES:
+        for cp in range(start, end + 1):
+            if cp not in latin:
+                latin.append(cp)
     return cjk, sorted(latin)
 
 
