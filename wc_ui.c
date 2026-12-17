@@ -17,7 +17,6 @@
 #define UI_WIDTH        152
 #define UI_HEIGHT       152
 #define UI_HEADER_H     21
-#define UI_FOOTER_Y     123
 #define UI_MARGIN       4
 #define UI_BODY_WIDTH   (UI_WIDTH - 2 * UI_MARGIN)
 
@@ -246,44 +245,6 @@ static void draw_meaning(const wc_app_t * app)
                            82, UI_BODY_WIDTH, 18, 2,
                            meaning, EPD_MONO_BLACK);
     }
-    else
-    {
-        text_center(WC_FONT_CN12, WC_FONT_LAT12, 94, "短按 ✓ 或 × 揭晓", EPD_MONO_BLACK);
-    }
-}
-
-
-static void draw_footer(const wc_app_t * app)
-{
-    const char * line1;
-    const char * line2 = "长按✓熟悉  ×3秒切换";
-
-    hline(0, UI_WIDTH - 1, UI_FOOTER_Y);
-
-    if (app->complete)
-    {
-        line1 = "长按✓重置";
-        line2 = "长按×3秒切换";
-    }
-    else if (app->mode == WC_MODE_BROWSE)
-    {
-        line1 = "✓下一词  ×上一词";
-    }
-    else if (!app->revealed)
-    {
-        line1 = "短按 ✓认识  ×不认识";
-    }
-    else if (app->result == WC_RESULT_UNKNOWN)
-    {
-        line1 = "生词  短按继续";
-    }
-    else
-    {
-        line1 = "认识  短按继续";
-    }
-
-    text_center(WC_FONT_CN12, WC_FONT_LAT12, 125, line1, EPD_MONO_BLACK);
-    text_center(WC_FONT_CN12, WC_FONT_LAT12, 140, line2, EPD_MONO_BLACK);
 }
 
 
@@ -365,8 +326,6 @@ void wc_ui_render(const wc_app_t * app)
             draw_word(app);
             draw_meaning(app);
         }
-
-        draw_footer(app);
     }
 
     uint32_t draw_ms = dwt_ms_since(render_start);

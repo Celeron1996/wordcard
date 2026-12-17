@@ -36,11 +36,10 @@ draw.line([(W - 9, 24), (W - 9, 16), (W - 17, 16)], fill=0, width=1)
 draw.line([(8, H - 25), (8, H - 17), (16, H - 17)], fill=0, width=1)
 draw.line([(W - 9, H - 25), (W - 9, H - 17), (W - 17, H - 17)], fill=0, width=1)
 
-# Main labels.
-draw.text((W / 2, 48), "WordCard", font=lat24, fill=0, anchor="mm")
-draw.text((W / 2, 82), "休息一下", font=cn16, fill=0, anchor="mm")
-draw.line([(48, 102), (103, 102)], fill=0, width=1)
-draw.text((W / 2, 123), "按任意键唤醒", font=cn12, fill=0, anchor="mm")
+# Main labels (no on-device button usage hints).
+draw.text((W / 2, 56), "WordCard", font=lat24, fill=0, anchor="mm")
+draw.text((W / 2, 90), "休息一下", font=cn16, fill=0, anchor="mm")
+draw.line([(48, 108), (103, 108)], fill=0, width=1)
 
 # Threshold to clean black/white and pack 1=black, row-major MSB-first.
 bw = img.point(lambda v: 0 if v < 128 else 255)
