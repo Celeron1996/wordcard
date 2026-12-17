@@ -10,6 +10,7 @@
 #include "nrf_sdh_ble.h"
 
 #include "wc_app.h"
+#include "wc_battery.h"
 #include "wc_book.h"
 #include "wc_flash.h"
 #include "wc_media.h"
@@ -22,6 +23,9 @@
 #define WC_BLE_UUID_PROGRESS    0x0004U
 #define WC_BLE_UUID_INFO        0x0005U
 #define WC_BLE_UUID_DATA        0x0006U
+
+#define WC_BLE_UUID_BAS_SERVICE 0x180FU
+#define WC_BLE_UUID_BAS_LEVEL   0x2A19U
 
 #define WC_BLE_MAX_VALUE        20U
 #define WC_BLE_PROGRESS_LEN     2U
@@ -63,6 +67,8 @@ static ble_uuid128_t m_uuid_base =
 
 static uint8_t  m_uuid_type;
 static uint16_t m_service_handle;
+static uint16_t m_bas_service_handle;
+static uint16_t m_battery_handle;
 static uint16_t m_cmd_handle;
 static uint16_t m_rsp_handle;
 static uint16_t m_progress_handle;
@@ -152,6 +158,45 @@ static uint32_t add_characteristic(uint16_t uuid,
 }
 
 
+static uint32_t add_battery_level_characteristic(uint8_t level)
+{
+    ble_uuid_t char_uuid;
+    char_uuid.type = BLE_UUID_TYPE_BLE;
+    char_uuid.uuid = WC_BLE_UUID_BAS_LEVEL;
+
+    ble_gatts_char_md_t char_md;
+    memset(&char_md, 0, sizeof(char_md));
+    char_md.char_props.read = 1;
+
+    ble_gatts_attr_md_t attr_md;
+    memset(&attr_md, 0, sizeof(attr_md));
+    BLE_GAP_CONN_SEC_MODE_SET_OPEN(&attr_md.read_perm);
+    BLE_GAP_CONN_SEC_MODE_SET_OPEN(&attr_md.write_perm);
+    attr_md.vloc = BLE_GATTS_VLOC_STACK;
+    attr_md.vlen = 0;
+
+    ble_gatts_attr_t attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.p_uuid = &char_uuid;
+    attr.p_attr_md = &attr_md;
+    attr.init_len = 1U;
+    attr.max_len = 1U;
+    attr.p_value = &level;
+
+    ble_gatts_char_handles_t handles;
+    uint32_t err = sd_ble_gatts_characteristic_add(m_bas_service_handle,
+                                                   &char_md,
+                                                   &attr,
+                                                   &handles);
+    if (err == NRF_SUCCESS)
+    {
+        m_battery_handle = handles.value_handle;
+    }
+
+    return err;
+}
+
+
 static void put_u16_le(uint8_t * p, uint16_t value)
 {
     p[0] = (uint8_t)value;
@@ -203,9 +248,11 @@ static void set_value(uint16_t handle, const uint8_t * data, uint16_t len)
 static void update_values(void)
 {
     uint8_t buffer[WC_BLE_MAX_VALUE];
+    uint8_t battery = (uint8_t)WC_BATTERY_LEVEL_PERCENT;
 
     set_value(m_progress_handle, buffer, make_progress(buffer));
     set_value(m_info_handle, buffer, make_info(buffer));
+    set_value(m_battery_handle, &battery, 1U);
 }
 
 
@@ -742,6 +789,15 @@ void wc_ble_init(void)
     APP_ERROR_CHECK(add_characteristic(WC_BLE_UUID_DATA, 0, 1, 0,
                                        240U, &m_data_handle, NULL));
 
+    ble_uuid_t bas_uuid;
+    bas_uuid.type = BLE_UUID_TYPE_BLE;
+    bas_uuid.uuid = WC_BLE_UUID_BAS_SERVICE;
+    err = sd_ble_gatts_service_add(BLE_GATTS_SRVC_TYPE_PRIMARY,
+                                   &bas_uuid, &m_bas_service_handle);
+    APP_ERROR_CHECK(err);
+    APP_ERROR_CHECK(add_battery_level_characteristic(
+        (uint8_t)WC_BATTERY_LEVEL_PERCENT));
+
     NRF_LOG_INFO("BLE: WordCard service ready (service 0x%04X).",
                  (unsigned)WC_BLE_UUID_SERVICE);
     NRF_LOG_INFO("BLE: cmd=0x%04X rsp=0x%04X progress=0x%04X info=0x%04X data=0x%04X.",
@@ -750,6 +806,10 @@ void wc_ble_init(void)
                  (unsigned)WC_BLE_UUID_PROGRESS,
                  (unsigned)WC_BLE_UUID_INFO,
                  (unsigned)WC_BLE_UUID_DATA);
+    NRF_LOG_INFO("BLE: battery service 0x%04X level=0x%04X value=%u%%.",
+                 (unsigned)WC_BLE_UUID_BAS_SERVICE,
+                 (unsigned)WC_BLE_UUID_BAS_LEVEL,
+                 (unsigned)WC_BATTERY_LEVEL_PERCENT);
 }
 
 

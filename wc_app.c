@@ -101,7 +101,6 @@ static void browse_short_press(int8_t direction)
     if (!m_app.meaning_shown)
     {
         m_app.meaning_shown = true;
-        m_app.reveal_mark = (direction > 0) ? WC_REVEAL_RIGHT : WC_REVEAL_LEFT;
         m_app.dirty = true;
         NRF_LOG_INFO("Browse: reveal %u/%u via %s.",
                      (unsigned)(m_app.index + 1U),
@@ -112,7 +111,6 @@ static void browse_short_press(int8_t direction)
 
     m_app.index = wrap_index(m_app.index, direction, count);
     m_app.meaning_shown = false;
-    m_app.reveal_mark = WC_REVEAL_NONE;
     m_app.dirty = true;
     maybe_save_after_display();
 
@@ -157,7 +155,6 @@ static void finish_fast_browse(void)
     m_app.fast_dir = 0;
     m_app.index = m_app.fast_index;
     m_app.meaning_shown = false;
-    m_app.reveal_mark = WC_REVEAL_NONE;
     m_app.dirty = true;
     reset_idle();
     maybe_save_after_display();
@@ -174,7 +171,6 @@ void wc_app_init(void)
     m_app.book = wc_book_active();
     m_app.index = 0U;
     m_app.meaning_shown = false;
-    m_app.reveal_mark = WC_REVEAL_NONE;
     m_app.fast_mode = false;
     m_app.fast_index = 0U;
     m_app.fast_dir = 0;
@@ -245,7 +241,6 @@ void wc_app_adopt_book(const wc_wordbook_t * book)
     }
 
     m_app.meaning_shown = false;
-    m_app.reveal_mark = WC_REVEAL_NONE;
     m_app.fast_mode = false;
     m_app.fast_dir = 0;
     m_app.fast_index = m_app.index;
@@ -362,7 +357,6 @@ void wc_app_enter_screensaver(void)
     m_app.screensaver = true;
     m_app.idle_seconds = 0U;
     m_app.meaning_shown = false;
-    m_app.reveal_mark = WC_REVEAL_NONE;
     m_app.fast_mode = false;
     m_app.fast_dir = 0;
     m_app.dirty = true;
@@ -381,7 +375,6 @@ static void exit_screensaver(void)
     m_app.screensaver = false;
     m_app.idle_seconds = 0U;
     m_app.meaning_shown = false;
-    m_app.reveal_mark = WC_REVEAL_NONE;
     m_app.fast_mode = false;
     m_app.fast_dir = 0;
     m_app.dirty = true;

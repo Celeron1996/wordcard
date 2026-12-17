@@ -8,7 +8,7 @@
 
 #define WC_FW_VERSION_MAJOR     1U
 #define WC_FW_VERSION_MINOR     7U
-#define WC_FW_VERSION_PATCH     0U
+#define WC_FW_VERSION_PATCH     1U
 
 void wc_ota_init(void);
 

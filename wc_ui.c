@@ -9,6 +9,7 @@
 #include "nrf_log.h"
 
 #include "epd_mono.h"
+#include "wc_battery.h"
 #include "wc_book.h"
 #include "wc_font.h"
 #include "wc_media.h"
@@ -184,6 +185,33 @@ static uint8_t draw_wrapped(wc_font_id_t cjk_font,
 }
 
 
+static void draw_battery_icon(int16_t x, int16_t y, uint8_t level)
+{
+    const int16_t w = 24;
+    const int16_t h = 12;
+
+    if (level > 100U)
+    {
+        level = 100U;
+    }
+
+    /* Outer outline, inner white area and terminal nub. */
+    fill_rect(x, y, w, h, EPD_MONO_BLACK);
+    fill_rect((int16_t)(x + 1), (int16_t)(y + 1),
+              (int16_t)(w - 2), (int16_t)(h - 2), EPD_MONO_WHITE);
+    fill_rect((int16_t)(x + w), (int16_t)(y + 3), 2, (int16_t)(h - 6),
+              EPD_MONO_BLACK);
+
+    int16_t fill_w = (int16_t)(((w - 4) * (int16_t)level) / 100);
+
+    if (fill_w > 0)
+    {
+        fill_rect((int16_t)(x + 2), (int16_t)(y + 2),
+                  fill_w, (int16_t)(h - 4), EPD_MONO_BLACK);
+    }
+}
+
+
 static void draw_header(const wc_app_t * app)
 {
     char progress[16];
@@ -192,9 +220,7 @@ static void draw_header(const wc_app_t * app)
                          ? (uint16_t)(app->fast_index + 1U)
                          : ((count > 0U) ? (uint16_t)(app->index + 1U) : 0U);
 
-    fill_rect(0, 0, UI_WIDTH, UI_HEADER_H, EPD_MONO_BLACK);
-
-    text_at(WC_FONT_LAT16, WC_FONT_LAT16, 5, 1, "WordCard", EPD_MONO_WHITE);
+    draw_battery_icon(5, 4, (uint8_t)WC_BATTERY_LEVEL_PERCENT);
 
     if (!app->fast_mode)
     {
@@ -202,7 +228,7 @@ static void draw_header(const wc_app_t * app)
                  (unsigned)shown, (unsigned)count);
         int16_t w = text_width(WC_FONT_LAT12, WC_FONT_LAT12, progress);
         text_at(WC_FONT_LAT12, WC_FONT_LAT12, (int16_t)(UI_WIDTH - 5 - w), 4,
-                progress, EPD_MONO_WHITE);
+                progress, EPD_MONO_BLACK);
     }
 }
 
@@ -252,21 +278,15 @@ static void draw_meaning(const wc_app_t * app)
 }
 
 
-static void draw_reveal_mark(const wc_app_t * app)
+static void draw_nav_arrows(void)
 {
-    if (!app->meaning_shown)
-    {
-        return;
-    }
+    const int16_t arrow_w = text_width(WC_FONT_LAT24, WC_FONT_LAT24, "→");
 
-    if (app->reveal_mark == WC_REVEAL_RIGHT)
-    {
-        text_center(WC_FONT_LAT24, WC_FONT_LAT24, 120, "→", EPD_MONO_BLACK);
-    }
-    else if (app->reveal_mark == WC_REVEAL_LEFT)
-    {
-        text_center(WC_FONT_LAT24, WC_FONT_LAT24, 120, "←", EPD_MONO_BLACK);
-    }
+    text_at(WC_FONT_LAT24, WC_FONT_LAT24, UI_MARGIN, 120,
+            "←", EPD_MONO_BLACK);
+    text_at(WC_FONT_LAT24, WC_FONT_LAT24,
+            (int16_t)(UI_WIDTH - UI_MARGIN - arrow_w), 120,
+            "→", EPD_MONO_BLACK);
 }
 
 
@@ -351,12 +371,13 @@ void wc_ui_render(const wc_app_t * app)
         else if (app->fast_mode)
         {
             draw_fast_progress(app);
+            draw_nav_arrows();
         }
         else
         {
             draw_word(app);
             draw_meaning(app);
-            draw_reveal_mark(app);
+            draw_nav_arrows();
         }
     }
 
@@ -394,11 +415,10 @@ void wc_ui_render(const wc_app_t * app)
     }
     else
     {
-        NRF_LOG_INFO("UI: word %u/%u meaning=%u mark=%d",
+        NRF_LOG_INFO("UI: word %u/%u meaning=%u",
                      (unsigned)(app->index + 1U),
                      (unsigned)app->book->count,
-                     (unsigned)app->meaning_shown,
-                     (int)app->reveal_mark);
+                     (unsigned)app->meaning_shown);
     }
     uint32_t render_elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), render_ticks);
 
