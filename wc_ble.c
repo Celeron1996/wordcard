@@ -24,13 +24,11 @@
 #define WC_BLE_UUID_DATA        0x0006U
 
 #define WC_BLE_MAX_VALUE        20U
-#define WC_BLE_PROGRESS_LEN     10U
-#define WC_BLE_INFO_LEN         10U
+#define WC_BLE_PROGRESS_LEN     2U
+#define WC_BLE_INFO_LEN         5U
 
 #define WC_BLE_CMD_GET_INFO     0x01U
 #define WC_BLE_CMD_GET_PROGRESS 0x02U
-#define WC_BLE_CMD_SET_FAMILIAR 0x03U
-#define WC_BLE_CMD_RESET        0x04U
 #define WC_BLE_CMD_ENTER_SCREENSAVER 0x06U
 #define WC_BLE_CMD_GET_SCREENSAVER   0x07U
 #define WC_BLE_CMD_SET_SCREENSAVER   0x08U
@@ -165,14 +163,9 @@ static uint16_t make_progress(uint8_t * buffer)
 {
     const wc_app_t * app = wc_app_state();
 
-    buffer[0] = 2U; /* protocol version */
-    put_u16_le(&buffer[1], app->book->count);
-    put_u16_le(&buffer[3], app->index);
-    buffer[5] = (uint8_t)app->mode;
-    put_u16_le(&buffer[6], wc_app_familiar_count(app));
-    buffer[8] = (uint8_t)((app->screensaver ? 1U : 0U) |
+    buffer[0] = 3U; /* protocol version 3: device status only */
+    buffer[1] = (uint8_t)((app->screensaver ? 1U : 0U) |
                           (app->screensaver_enabled ? 2U : 0U));
-    buffer[9] = 0U;
 
     return WC_BLE_PROGRESS_LEN;
 }
@@ -183,12 +176,9 @@ static uint16_t make_info(uint8_t * buffer)
     const wc_app_t * app = wc_app_state();
     uint32_t flash_kb = wc_flash_size_bytes() / 1024U;
 
-    buffer[0] = 2U; /* protocol version */
+    buffer[0] = 3U; /* protocol version 3: device info only */
     put_u16_le(&buffer[1], app->book->count);
-    put_u16_le(&buffer[3], (uint16_t)(app->index + 1U));
-    buffer[5] = (uint8_t)app->mode;
-    put_u16_le(&buffer[6], wc_app_familiar_count(app));
-    put_u16_le(&buffer[8], (uint16_t)flash_kb);
+    put_u16_le(&buffer[3], (uint16_t)flash_kb);
 
     return WC_BLE_INFO_LEN;
 }
@@ -285,32 +275,6 @@ static void process_command(void)
             response[1] = WC_BLE_STATUS_OK;
             send_response(response, 2U);
             wc_ble_notify_progress();
-            break;
-        }
-
-        case WC_BLE_CMD_SET_FAMILIAR:
-        {
-            bool ok = false;
-
-            if (m_cmd_len >= 4U)
-            {
-                uint16_t index = (uint16_t)((uint16_t)m_cmd[1] |
-                                            ((uint16_t)m_cmd[2] << 8));
-                ok = wc_app_set_familiar(index, m_cmd[3] != 0U);
-            }
-
-            response[0] = command | WC_BLE_RSP_FLAG;
-            response[1] = ok ? WC_BLE_STATUS_OK : WC_BLE_STATUS_INVALID;
-            send_response(response, 2U);
-            break;
-        }
-
-        case WC_BLE_CMD_RESET:
-        {
-            wc_app_reset_progress();
-            response[0] = command | WC_BLE_RSP_FLAG;
-            response[1] = WC_BLE_STATUS_OK;
-            send_response(response, 2U);
             break;
         }
 
@@ -931,7 +895,7 @@ void wc_ble_notify_progress(void)
 {
     if (m_progress_notify)
     {
-        uint8_t buffer[WC_BLE_PROGRESS_LEN];
+        uint8_t buffer[WC_BLE_MAX_VALUE];
         uint16_t len = make_progress(buffer);
 
         set_value(m_progress_handle, buffer, len);

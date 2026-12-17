@@ -7,36 +7,31 @@
 #include "wc_button.h"
 #include "wc_wordbook.h"
 
-#define WC_MAX_WORDS 8192U
-#define WC_FAMILIAR_BYTES ((WC_MAX_WORDS + 7U) / 8U)
+#define WC_BROWSE_SAVE_DELTA      200U
+#define WC_BROWSE_SAVE_INTERVAL_S (4U * 60U * 60U)
 
 typedef enum
 {
-    WC_MODE_STUDY = 0,
-    WC_MODE_BROWSE,
-} wc_mode_t;
-
-typedef enum
-{
-    WC_RESULT_NONE = 0,
-    WC_RESULT_KNOWN = 1,
-    WC_RESULT_UNKNOWN = -1,
-} wc_result_t;
+    WC_REVEAL_NONE = 0,
+    WC_REVEAL_LEFT,
+    WC_REVEAL_RIGHT,
+} wc_reveal_mark_t;
 
 typedef struct
 {
     const wc_wordbook_t * book;
-    wc_mode_t             mode;
-    uint16_t              index;
-    bool                  revealed;
-    wc_result_t           result;
-    bool                  complete;
+    uint16_t              index;          /* actual displayed word (0-based) */
+    bool                  meaning_shown;
+    wc_reveal_mark_t      reveal_mark;    /* -> when revealed by right, <- by left */
+    bool                  fast_mode;
+    uint16_t              fast_index;     /* preview position while fast browsing */
+    int8_t                fast_dir;       /* +1 right/forward, -1 left/backward */
     bool                  dirty;
+    bool                  status_dirty;
     bool                  screensaver;
     bool                  screensaver_enabled;
     uint16_t              screensaver_timeout_s;
     uint16_t              idle_seconds;
-    uint8_t               familiar[WC_FAMILIAR_BYTES];
 } wc_app_t;
 
 void wc_app_init(void);
@@ -44,9 +39,10 @@ void wc_app_adopt_book(const wc_wordbook_t * book);
 
 const wc_app_t * wc_app_state(void);
 bool wc_app_take_dirty(void);
-uint16_t wc_app_familiar_count(const wc_app_t * app);
+bool wc_app_take_status_dirty(void);
 
 void wc_app_handle_button(wc_button_id_t id, wc_gesture_t gesture);
+void wc_app_tick_fast(void);
 
 /* Screensaver control. */
 void wc_app_enter_screensaver(void);
@@ -54,11 +50,5 @@ void wc_app_media_changed(void);
 void wc_app_tick_1s(void);
 bool wc_app_set_screensaver_config(bool enabled, uint16_t timeout_s);
 void wc_app_get_screensaver_config(bool * enabled, uint16_t * timeout_s);
-
-/* BLE / remote-control API. */
-bool wc_app_set_familiar(uint16_t index, bool familiar);
-void wc_app_reset_progress(void);
-
-const char * wc_app_mode_name(wc_mode_t mode);
 
 #endif /* WC_APP_H */

@@ -3,119 +3,17 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "app_timer.h"
 #include "nrf_log.h"
+
 #include "wc_book.h"
 #include "wc_store.h"
 
 static wc_app_t m_app;
-
-
-static bool familiar_get(const wc_app_t * app, uint16_t index)
-{
-    if (index >= WC_MAX_WORDS)
-    {
-        return false;
-    }
-
-    return (app->familiar[index >> 3] &
-            (uint8_t)(1U << (index & 7U))) != 0U;
-}
-
-
-static void familiar_set(wc_app_t * app, uint16_t index, bool value)
-{
-    if (index >= WC_MAX_WORDS)
-    {
-        return;
-    }
-
-    uint8_t mask = (uint8_t)(1U << (index & 7U));
-
-    if (value)
-    {
-        app->familiar[index >> 3] |= mask;
-    }
-    else
-    {
-        app->familiar[index >> 3] &= (uint8_t)~mask;
-    }
-}
-
-static const char * result_name(wc_result_t result)
-{
-    switch (result)
-    {
-        case WC_RESULT_KNOWN:   return "known";
-        case WC_RESULT_UNKNOWN: return "unknown";
-        default:                return "none";
-    }
-}
-
-
-static int16_t next_unfamiliar(uint16_t from, int8_t direction)
-{
-    uint16_t count = m_app.book->count;
-
-    if (count == 0U)
-    {
-        return -1;
-    }
-
-    int16_t index = (int16_t)from;
-
-    for (uint16_t step = 0; step < count; step++)
-    {
-        index = (int16_t)(index + direction);
-
-        if (index < 0)
-        {
-            index = (int16_t)(count - 1U);
-        }
-        else if ((uint16_t)index >= count)
-        {
-            index = 0;
-        }
-
-        if ((uint16_t)index < WC_MAX_WORDS)
-        {
-            if (!familiar_get(&m_app, (uint16_t)index))
-            {
-                return index;
-            }
-        }
-    }
-
-    return -1;
-}
-
-
-static int16_t first_unfamiliar(void)
-{
-    for (uint16_t i = 0; i < m_app.book->count; i++)
-    {
-        if (!familiar_get(&m_app, i))
-        {
-            return (int16_t)i;
-        }
-    }
-
-    return -1;
-}
-
-
-static void save_progress(void)
-{
-    if (!wc_store_ready() || (m_app.book->count == 0U))
-    {
-        return;
-    }
-
-    if (!wc_store_save(m_app.familiar, m_app.book->count,
-                       m_app.index, (uint8_t)m_app.mode))
-    {
-        NRF_LOG_WARNING("STORE: progress save failed.");
-    }
-}
+static uint16_t m_last_saved_index;
+static uint32_t m_seconds_since_save;
+static uint32_t m_fast_last_tick;
+static uint32_t m_fast_frac;
 
 
 static void reset_idle(void)
@@ -124,135 +22,149 @@ static void reset_idle(void)
 }
 
 
-static void refresh_navigation(void)
+static uint16_t index_distance(uint16_t a, uint16_t b)
 {
-    int16_t first = first_unfamiliar();
-
-    if (first < 0)
-    {
-        m_app.complete = true;
-    }
-    else
-    {
-        m_app.complete = false;
-
-        if ((m_app.index >= m_app.book->count) ||
-            familiar_get(&m_app, m_app.index))
-        {
-            m_app.index = (uint16_t)first;
-        }
-    }
-
-    m_app.revealed = false;
-    m_app.result = WC_RESULT_NONE;
-    m_app.dirty = true;
+    return (a >= b) ? (uint16_t)(a - b) : (uint16_t)(b - a);
 }
 
 
-static void begin_word(uint16_t index)
+static uint16_t wrap_index(uint16_t index, int32_t delta, uint16_t count)
 {
-    m_app.index = index;
-    m_app.revealed = false;
-    m_app.result = WC_RESULT_NONE;
-    m_app.dirty = true;
+    if (count == 0U)
+    {
+        return 0U;
+    }
+
+    int32_t value = (int32_t)index + delta;
+
+    value %= (int32_t)count;
+    if (value < 0)
+    {
+        value += (int32_t)count;
+    }
+    return (uint16_t)value;
 }
 
 
-static void advance(int8_t direction)
+static void save_browse_position(void)
 {
-    int16_t next = next_unfamiliar(m_app.index, direction);
-
-    if (next < 0)
-    {
-        m_app.complete = true;
-        m_app.revealed = false;
-        m_app.result = WC_RESULT_NONE;
-        m_app.dirty = true;
-        NRF_LOG_INFO("Wordbook complete.");
-    }
-    else
-    {
-        begin_word((uint16_t)next);
-        wc_word_t word;
-        const char * word_text = wc_book_get_word(m_app.index, &word)
-                                 ? word.word : "";
-        NRF_LOG_INFO("Next word %u/%u: %s",
-                     (unsigned)(m_app.index + 1U),
-                     (unsigned)m_app.book->count,
-                     word_text);
-    }
-}
-
-
-static void mark_familiar(void)
-{
-    if (m_app.complete || (m_app.index >= m_app.book->count))
+    if (!wc_store_ready() || (m_app.book->count == 0U))
     {
         return;
     }
 
-    familiar_set(&m_app, m_app.index, true);
-    wc_word_t word;
-    const char * word_text = wc_book_get_word(m_app.index, &word)
-                             ? word.word : "";
-    NRF_LOG_INFO("Familiar: %s (%u/%u)",
-                 word_text,
-                 (unsigned)wc_app_familiar_count(&m_app),
-                 (unsigned)m_app.book->count);
+    uint16_t index = m_app.index;
 
-    advance(1);
-    save_progress();
+    if (!wc_store_save_browse_position(index))
+    {
+        NRF_LOG_WARNING("STORE: browse position save failed.");
+        return;
+    }
+
+    m_last_saved_index = index;
+    m_seconds_since_save = 0U;
 }
 
 
-void wc_app_reset_progress(void)
+static void maybe_save_after_display(void)
 {
-    reset_idle();
-
     if (m_app.book->count == 0U)
     {
-        m_app.index = 0;
-        m_app.revealed = false;
-        m_app.result = WC_RESULT_NONE;
-        m_app.complete = true;
-        m_app.dirty = true;
-        NRF_LOG_INFO("No wordbooks to reset, staying on completion page.");
+        return;
+    }
+    if (m_app.index == m_last_saved_index)
+    {
         return;
     }
 
-    memset(m_app.familiar, 0, sizeof(m_app.familiar));
-    m_app.complete = false;
-    begin_word(0);
-    NRF_LOG_INFO("Wordbook progress reset.");
-    save_progress();
+    uint16_t diff = index_distance(m_app.index, m_last_saved_index);
+
+    if ((diff >= WC_BROWSE_SAVE_DELTA) ||
+        (m_seconds_since_save > WC_BROWSE_SAVE_INTERVAL_S))
+    {
+        save_browse_position();
+    }
 }
 
 
-static void toggle_mode(void)
+static void browse_short_press(int8_t direction)
 {
+    uint16_t count = m_app.book->count;
+
+    if (count == 0U)
+    {
+        return;
+    }
+
     reset_idle();
-    m_app.mode = (m_app.mode == WC_MODE_STUDY) ? WC_MODE_BROWSE : WC_MODE_STUDY;
-    m_app.revealed = false;
-    m_app.result = WC_RESULT_NONE;
 
-    int16_t next = first_unfamiliar();
-
-    if (next < 0)
+    if (!m_app.meaning_shown)
     {
-        m_app.complete = true;
-    }
-    else
-    {
-        m_app.complete = false;
-        m_app.index = (uint16_t)next;
+        m_app.meaning_shown = true;
+        m_app.reveal_mark = (direction > 0) ? WC_REVEAL_RIGHT : WC_REVEAL_LEFT;
+        m_app.dirty = true;
+        NRF_LOG_INFO("Browse: reveal %u/%u via %s.",
+                     (unsigned)(m_app.index + 1U),
+                     (unsigned)count,
+                     (direction > 0) ? "RIGHT" : "LEFT");
+        return;
     }
 
+    m_app.index = wrap_index(m_app.index, direction, count);
+    m_app.meaning_shown = false;
+    m_app.reveal_mark = WC_REVEAL_NONE;
     m_app.dirty = true;
-    NRF_LOG_INFO("Mode: %s, word %u/%u",
-                 wc_app_mode_name(m_app.mode),
+    maybe_save_after_display();
+
+    NRF_LOG_INFO("Browse: word %u/%u.",
+                 (unsigned)(m_app.index + 1U),
+                 (unsigned)count);
+}
+
+
+static void start_fast_browse(int8_t direction)
+{
+    uint16_t count = m_app.book->count;
+
+    if (count == 0U)
+    {
+        return;
+    }
+
+    m_app.fast_mode = true;
+    m_app.fast_dir = direction;
+    m_app.fast_index = m_app.index;
+    m_fast_last_tick = app_timer_cnt_get();
+    m_fast_frac = 0U;
+    m_app.dirty = true;
+    reset_idle();
+
+    NRF_LOG_INFO("Fast browse start at %u/%u, dir=%s.",
+                 (unsigned)(m_app.fast_index + 1U),
+                 (unsigned)count,
+                 (direction > 0) ? "RIGHT" : "LEFT");
+}
+
+
+static void finish_fast_browse(void)
+{
+    if (!m_app.fast_mode)
+    {
+        return;
+    }
+
+    m_app.fast_mode = false;
+    m_app.fast_dir = 0;
+    m_app.index = m_app.fast_index;
+    m_app.meaning_shown = false;
+    m_app.reveal_mark = WC_REVEAL_NONE;
+    m_app.dirty = true;
+    reset_idle();
+    maybe_save_after_display();
+
+    NRF_LOG_INFO("Fast browse end at word %u/%u.",
                  (unsigned)(m_app.index + 1U),
                  (unsigned)m_app.book->count);
-    save_progress();
 }
 
 
@@ -260,58 +172,43 @@ void wc_app_init(void)
 {
     memset(&m_app, 0, sizeof(m_app));
     m_app.book = wc_book_active();
-    m_app.mode = WC_MODE_STUDY;
-    m_app.index = 0;
-    m_app.revealed = false;
-    m_app.result = WC_RESULT_NONE;
-    m_app.complete = (m_app.book->count == 0U);
+    m_app.index = 0U;
+    m_app.meaning_shown = false;
+    m_app.reveal_mark = WC_REVEAL_NONE;
+    m_app.fast_mode = false;
+    m_app.fast_index = 0U;
+    m_app.fast_dir = 0;
     m_app.dirty = true;
+    m_app.status_dirty = true;
     m_app.screensaver = false;
     m_app.screensaver_enabled = true;
-    m_app.screensaver_timeout_s = 120;
-    m_app.idle_seconds = 0;
+    m_app.screensaver_timeout_s = 120U;
+    m_app.idle_seconds = 0U;
 
-    uint16_t stored_count = 0;
-    uint16_t stored_index = 0;
-    uint8_t  stored_mode = 0;
+    m_last_saved_index = 0U;
+    m_seconds_since_save = 0U;
+    m_fast_last_tick = app_timer_cnt_get();
+    m_fast_frac = 0U;
 
-    if (wc_store_load(m_app.familiar, WC_MAX_WORDS, &stored_count,
-                      &stored_index, &stored_mode) &&
-        (stored_count == m_app.book->count))
+    uint16_t saved_index = 0U;
+    bool has_saved = wc_store_load_browse_position(&saved_index);
+
+    if (has_saved && (m_app.book->count > 0U) &&
+        (saved_index < m_app.book->count))
     {
-        m_app.mode = (stored_mode == 1U) ? WC_MODE_BROWSE : WC_MODE_STUDY;
-        m_app.index = stored_index;
-
-        int16_t first = first_unfamiliar();
-
-        if (first < 0)
-        {
-            m_app.complete = true;
-            m_app.index = 0;
-        }
-        else
-        {
-            m_app.complete = false;
-            if (familiar_get(&m_app, m_app.index))
-            {
-                m_app.index = (uint16_t)first;
-            }
-        }
-
-        NRF_LOG_INFO("STORE: restored familiar %u/%u, word %u, mode %s.",
-                     (unsigned)wc_app_familiar_count(&m_app),
-                     (unsigned)m_app.book->count,
+        m_app.index = saved_index;
+        m_last_saved_index = saved_index;
+        NRF_LOG_INFO("STORE: restored browse position %u/%u.",
                      (unsigned)(m_app.index + 1U),
-                     wc_app_mode_name(m_app.mode));
+                     (unsigned)m_app.book->count);
     }
     else
     {
-        memset(m_app.familiar, 0, sizeof(m_app.familiar));
-        NRF_LOG_INFO("STORE: no saved progress, starting fresh.");
+        NRF_LOG_INFO("STORE: no valid browse position, starting at word 1.");
     }
 
     bool settings_enabled = false;
-    uint16_t settings_timeout = 0;
+    uint16_t settings_timeout = 0U;
 
     if (wc_store_load_settings(&settings_enabled, &settings_timeout))
     {
@@ -335,24 +232,36 @@ void wc_app_adopt_book(const wc_wordbook_t * book)
         return;
     }
 
-    m_app.book = book;
-    memset(m_app.familiar, 0, sizeof(m_app.familiar));
-    m_app.mode = WC_MODE_STUDY;
-    m_app.index = 0;
-    m_app.revealed = false;
-    m_app.result = WC_RESULT_NONE;
-    m_app.complete = (book->count == 0U);
-    m_app.screensaver = false;
-    m_app.idle_seconds = 0;
-    m_app.dirty = true;
+    bool was_screensaver = m_app.screensaver;
 
-    if (book->count > 0U)
+    m_app.book = book;
+    if (book->count == 0U)
     {
-        save_progress();
+        m_app.index = 0U;
+    }
+    else if (m_app.index >= book->count)
+    {
+        m_app.index = 0U;
     }
 
-    NRF_LOG_INFO("BOOK: adopted %u words (complete=%u).",
-                 (unsigned)book->count, (unsigned)m_app.complete);
+    m_app.meaning_shown = false;
+    m_app.reveal_mark = WC_REVEAL_NONE;
+    m_app.fast_mode = false;
+    m_app.fast_dir = 0;
+    m_app.fast_index = m_app.index;
+    m_fast_last_tick = app_timer_cnt_get();
+    m_fast_frac = 0U;
+    m_app.screensaver = false;
+    m_app.idle_seconds = 0U;
+    m_app.dirty = true;
+    if (was_screensaver)
+    {
+        m_app.status_dirty = true;
+    }
+
+    NRF_LOG_INFO("BOOK: adopted %u words, browse word %u.",
+                 (unsigned)book->count,
+                 (unsigned)((book->count > 0U) ? (m_app.index + 1U) : 0U));
 }
 
 
@@ -371,60 +280,75 @@ bool wc_app_take_dirty(void)
 }
 
 
-uint16_t wc_app_familiar_count(const wc_app_t * app)
+bool wc_app_take_status_dirty(void)
 {
-    uint16_t count = 0;
-    uint16_t limit = app->book->count;
+    bool dirty = m_app.status_dirty;
 
-    if (limit > WC_MAX_WORDS)
-    {
-        limit = WC_MAX_WORDS;
-    }
-
-    for (uint16_t i = 0; i < limit; i++)
-    {
-        if (familiar_get(app, i))
-        {
-            count++;
-        }
-    }
-
-    return count;
+    m_app.status_dirty = false;
+    return dirty;
 }
 
 
-bool wc_app_set_familiar(uint16_t index, bool familiar)
+void wc_app_tick_fast(void)
 {
-    if ((index >= m_app.book->count) || (index >= WC_MAX_WORDS))
+    if (!m_app.fast_mode || m_app.screensaver)
     {
-        return false;
+        return;
     }
 
+    uint16_t count = m_app.book->count;
+
+    if (count == 0U)
+    {
+        m_app.fast_mode = false;
+        m_app.fast_dir = 0;
+        return;
+    }
+
+    uint32_t now = app_timer_cnt_get();
+    uint32_t delta_ticks = app_timer_cnt_diff_compute(now, m_fast_last_tick);
+
+    if (delta_ticks == 0U)
+    {
+        return;
+    }
+
+    m_fast_last_tick = now;
+
+    uint32_t delta_ms = (uint32_t)(((uint64_t)delta_ticks * 1000ULL) /
+                                   APP_TIMER_TICKS(1000));
+    if (delta_ms == 0U)
+    {
+        return;
+    }
+
+    /* Traverse roughly the full book in about 20 seconds regardless of size. */
+    uint32_t rate = (uint32_t)count / 20U;
+    if (rate < 5U)
+    {
+        rate = 5U;
+    }
+    if (rate > 300U)
+    {
+        rate = 300U;
+    }
+
+    uint64_t product = (uint64_t)delta_ms * (uint64_t)rate + m_fast_frac;
+    uint32_t steps = (uint32_t)(product / 1000ULL);
+    m_fast_frac = (uint32_t)(product % 1000ULL);
+
+    if (steps == 0U)
+    {
+        return;
+    }
+
+    m_app.fast_index = wrap_index(m_app.fast_index,
+                                  (m_app.fast_dir > 0)
+                                      ? (int32_t)(steps % count)
+                                      : -(int32_t)(steps % count),
+                                  count);
+    m_app.dirty = true;
     reset_idle();
-
-    if (familiar_get(&m_app, index) == familiar)
-    {
-        return true;
-    }
-
-    familiar_set(&m_app, index, familiar);
-
-    if (familiar && (index == m_app.index))
-    {
-        advance(1);
-    }
-    else
-    {
-        refresh_navigation();
-    }
-
-    save_progress();
-    NRF_LOG_INFO("BLE familiar: word %u -> %u (%u/%u).",
-                 (unsigned)(index + 1U),
-                 (unsigned)familiar,
-                 (unsigned)wc_app_familiar_count(&m_app),
-                 (unsigned)m_app.book->count);
-    return true;
 }
 
 
@@ -436,8 +360,13 @@ void wc_app_enter_screensaver(void)
     }
 
     m_app.screensaver = true;
-    m_app.idle_seconds = 0;
+    m_app.idle_seconds = 0U;
+    m_app.meaning_shown = false;
+    m_app.reveal_mark = WC_REVEAL_NONE;
+    m_app.fast_mode = false;
+    m_app.fast_dir = 0;
     m_app.dirty = true;
+    m_app.status_dirty = true;
     NRF_LOG_INFO("Screensaver entered.");
 }
 
@@ -450,8 +379,13 @@ static void exit_screensaver(void)
     }
 
     m_app.screensaver = false;
-    m_app.idle_seconds = 0;
+    m_app.idle_seconds = 0U;
+    m_app.meaning_shown = false;
+    m_app.reveal_mark = WC_REVEAL_NONE;
+    m_app.fast_mode = false;
+    m_app.fast_dir = 0;
     m_app.dirty = true;
+    m_app.status_dirty = true;
     NRF_LOG_INFO("Screensaver exited.");
 }
 
@@ -472,8 +406,31 @@ void wc_app_tick_1s(void)
         return;
     }
 
+    if (m_seconds_since_save < 0xFFFFFFFFU)
+    {
+        m_seconds_since_save++;
+    }
+
+    if (m_app.book->count > 0U)
+    {
+        uint16_t diff = index_distance(m_app.index, m_last_saved_index);
+
+        if ((m_app.index != m_last_saved_index) &&
+            ((diff >= WC_BROWSE_SAVE_DELTA) ||
+             (m_seconds_since_save > WC_BROWSE_SAVE_INTERVAL_S)))
+        {
+            save_browse_position();
+        }
+    }
+
     if (m_app.screensaver || !m_app.screensaver_enabled)
     {
+        return;
+    }
+
+    if (m_app.fast_mode || wc_button_any_pressed())
+    {
+        m_app.idle_seconds = 0U;
         return;
     }
 
@@ -498,7 +455,8 @@ bool wc_app_set_screensaver_config(bool enabled, uint16_t timeout_s)
 
     m_app.screensaver_enabled = enabled;
     m_app.screensaver_timeout_s = timeout_s;
-    m_app.idle_seconds = 0;
+    m_app.idle_seconds = 0U;
+    m_app.status_dirty = true;
 
     if (!enabled && m_app.screensaver)
     {
@@ -537,102 +495,59 @@ void wc_app_handle_button(wc_button_id_t id, wc_gesture_t gesture)
         return;
     }
 
+    if (m_app.screensaver)
+    {
+        if (gesture == WC_GESTURE_LONG_END)
+        {
+            return;
+        }
+        if (id == WC_BTN_BOTH)
+        {
+            if (gesture == WC_GESTURE_BOTH_LONG)
+            {
+                exit_screensaver();
+            }
+            return;
+        }
+        exit_screensaver();
+        return;
+    }
+
     if (id == WC_BTN_BOTH)
     {
-        if (m_app.screensaver)
-        {
-            exit_screensaver();
-        }
-        else if (gesture == WC_GESTURE_BOTH_LONG)
+        if (gesture == WC_GESTURE_BOTH_LONG)
         {
             wc_app_enter_screensaver();
         }
         return;
     }
 
-    if (m_app.screensaver)
+    if (m_app.fast_mode)
     {
-        exit_screensaver();
+        if (gesture == WC_GESTURE_LONG_END)
+        {
+            if (((m_app.fast_dir > 0) && (id == WC_BTN_PRIMARY)) ||
+                ((m_app.fast_dir < 0) && (id == WC_BTN_SECONDARY)))
+            {
+                finish_fast_browse();
+            }
+        }
         return;
     }
 
     reset_idle();
 
-    if (m_app.complete)
+    if (m_app.book->count == 0U)
     {
-        if (gesture == WC_GESTURE_LONG)
-        {
-            if (id == WC_BTN_PRIMARY)
-            {
-                wc_app_reset_progress();
-            }
-            else
-            {
-                toggle_mode();
-            }
-        }
         return;
     }
 
-    if (m_app.mode == WC_MODE_STUDY)
+    if (gesture == WC_GESTURE_SHORT)
     {
-        if (gesture == WC_GESTURE_SHORT)
-        {
-            if (!m_app.revealed)
-            {
-                m_app.revealed = true;
-                m_app.result = (id == WC_BTN_PRIMARY) ? WC_RESULT_KNOWN
-                                                      : WC_RESULT_UNKNOWN;
-                m_app.dirty = true;
-                NRF_LOG_INFO("Reveal, result=%s.", result_name(m_app.result));
-            }
-            else
-            {
-                advance(1);
-            }
-        }
-        else if (gesture == WC_GESTURE_LONG)
-        {
-            if (id == WC_BTN_PRIMARY)
-            {
-                mark_familiar();
-            }
-            else
-            {
-                toggle_mode();
-            }
-        }
+        browse_short_press((id == WC_BTN_PRIMARY) ? 1 : -1);
     }
-    else
+    else if (gesture == WC_GESTURE_LONG)
     {
-        if (gesture == WC_GESTURE_SHORT)
-        {
-            advance((id == WC_BTN_PRIMARY) ? 1 : -1);
-        }
-        else if (gesture == WC_GESTURE_LONG)
-        {
-            if (id == WC_BTN_PRIMARY)
-            {
-                mark_familiar();
-            }
-            else
-            {
-                toggle_mode();
-            }
-        }
+        start_fast_browse((id == WC_BTN_PRIMARY) ? 1 : -1);
     }
-
-    NRF_LOG_INFO("State: mode=%s word=%u/%u revealed=%u result=%s complete=%u",
-                 wc_app_mode_name(m_app.mode),
-                 (unsigned)(m_app.index + 1U),
-                 (unsigned)m_app.book->count,
-                 (unsigned)m_app.revealed,
-                 result_name(m_app.result),
-                 (unsigned)m_app.complete);
-}
-
-
-const char * wc_app_mode_name(wc_mode_t mode)
-{
-    return (mode == WC_MODE_STUDY) ? "STUDY" : "BROWSE";
 }

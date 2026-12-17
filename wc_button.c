@@ -10,8 +10,7 @@
 
 #define WC_BUTTON_SCAN_MS          10U
 #define WC_BUTTON_DEBOUNCE_TICKS   2U
-#define WC_BUTTON_PRIMARY_LONG_TICKS   (700U / WC_BUTTON_SCAN_MS)
-#define WC_BUTTON_SECONDARY_LONG_TICKS (3000U / WC_BUTTON_SCAN_MS)
+#define WC_BUTTON_LONG_TICKS       (3000U / WC_BUTTON_SCAN_MS)
 #define WC_BUTTON_DUAL_WINDOW_TICKS    (300U / WC_BUTTON_SCAN_MS)
 #define WC_BUTTON_DUAL_LONG_TICKS      (3000U / WC_BUTTON_SCAN_MS)
 #define WC_BUTTON_QUEUE_SIZE       8U
@@ -27,6 +26,7 @@ typedef struct
     uint32_t press_ticks;
     uint32_t press_start_tick;
     bool     long_fired;
+    bool     long_active;
     bool     suppress_short;
 } wc_button_state_t;
 
@@ -62,26 +62,25 @@ static void button_pressed(wc_button_state_t * state)
     state->press_ticks = 0;
     state->press_start_tick = m_tick;
     state->long_fired = false;
+    state->long_active = false;
     state->suppress_short = m_dual_active;
 }
 
 
 static void button_released(wc_button_id_t id, wc_button_state_t * state)
 {
-    if (!state->long_fired && !state->suppress_short)
+    if (state->long_active)
+    {
+        queue_push(id, WC_GESTURE_LONG_END);
+        state->long_active = false;
+    }
+    else if (!state->long_fired && !state->suppress_short)
     {
         queue_push(id, WC_GESTURE_SHORT);
     }
 
     state->long_fired = false;
     state->suppress_short = false;
-}
-
-
-static uint32_t long_ticks_for(wc_button_id_t id)
-{
-    return (id == WC_BTN_PRIMARY) ? WC_BUTTON_PRIMARY_LONG_TICKS
-                                  : WC_BUTTON_SECONDARY_LONG_TICKS;
 }
 
 
@@ -139,6 +138,8 @@ static void scan_tick(void * p_context)
             m_dual_active = true;
             m_dual_ticks = 0;
             m_dual_fired = false;
+            m_buttons[WC_BTN_PRIMARY].long_active = false;
+            m_buttons[WC_BTN_SECONDARY].long_active = false;
             m_buttons[WC_BTN_PRIMARY].suppress_short = true;
             m_buttons[WC_BTN_SECONDARY].suppress_short = true;
         }
@@ -164,6 +165,8 @@ static void scan_tick(void * p_context)
              * Consume both buttons until they are released again. */
             m_dual_active = false;
             m_dual_fired = false;
+            m_buttons[WC_BTN_PRIMARY].long_active = false;
+            m_buttons[WC_BTN_SECONDARY].long_active = false;
             m_buttons[WC_BTN_PRIMARY].suppress_short = true;
             m_buttons[WC_BTN_SECONDARY].suppress_short = true;
             m_buttons[WC_BTN_PRIMARY].long_fired = true;
@@ -187,10 +190,11 @@ static void scan_tick(void * p_context)
             }
 
             if (!state->long_fired &&
-                (state->press_ticks >= long_ticks_for((wc_button_id_t)i)))
+                (state->press_ticks >= WC_BUTTON_LONG_TICKS))
             {
                 queue_push((wc_button_id_t)i, WC_GESTURE_LONG);
                 state->long_fired = true;
+                state->long_active = true;
                 state->suppress_short = true;
             }
         }
@@ -211,6 +215,7 @@ void wc_button_init(void)
         state->press_ticks = 0;
         state->press_start_tick = 0;
         state->long_fired = false;
+        state->long_active = false;
         state->suppress_short = false;
 
         nrf_gpio_cfg_input(state->pin, NRF_GPIO_PIN_PULLUP);
@@ -238,4 +243,11 @@ bool wc_button_get_event(wc_button_event_t * event)
     *event = m_queue[m_queue_tail];
     m_queue_tail = (uint8_t)((m_queue_tail + 1U) % WC_BUTTON_QUEUE_SIZE);
     return true;
+}
+
+
+bool wc_button_any_pressed(void)
+{
+    return m_buttons[WC_BTN_PRIMARY].stable_pressed ||
+           m_buttons[WC_BTN_SECONDARY].stable_pressed;
 }

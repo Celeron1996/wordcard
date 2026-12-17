@@ -6,25 +6,16 @@
 
 #include "lfs.h"
 
-#define WC_STORE_MAX_WORDS 8192U
-
 /** Mount the LittleFS filesystem (formatting it on first use). */
 bool wc_store_init(void);
 
 bool wc_store_ready(void);
 
-/** Load familiar bitset and the last word/mode. Returns false if no valid record. */
-bool wc_store_load(uint8_t * familiar_bits,
-                   uint16_t max_words,
-                   uint16_t * count,
-                   uint16_t * index,
-                   uint8_t * mode);
+/** Load the last flash-saved browse word index. Returns false if no valid record. */
+bool wc_store_load_browse_position(uint16_t * index);
 
-/** Persist familiar bitset and the current position atomically. */
-bool wc_store_save(const uint8_t * familiar_bits,
-                   uint16_t count,
-                   uint16_t index,
-                   uint8_t mode);
+/** Persist the browse word index atomically (0-based word index). */
+bool wc_store_save_browse_position(uint16_t index);
 
 bool wc_store_load_settings(bool * enabled, uint16_t * timeout_s);
 bool wc_store_save_settings(bool enabled, uint16_t timeout_s);

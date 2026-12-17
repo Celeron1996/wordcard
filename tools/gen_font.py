@@ -47,7 +47,7 @@ FONTS = [
 # Latin baseline inside each cell.
 BASELINES = {"lat12": 10, "lat14": 11, "lat16": 13, "lat24": 21}
 
-EXTRA_LATIN = [0x2713, 0x00D7]  # check mark and multiplication sign
+EXTRA_LATIN = [0x2192, 0x2190]  # right arrow (next) and left arrow (previous)
 EXTRA_TEXT = "əˈɪʊʌɔæɑɜɒɛʃʒθðŋːˌˈ"  # common IPA symbols for uploaded wordbooks
 # Full IPA Extensions + Spacing Modifier Letters blocks (covers ɡ ɹ ɾ ʔ ʤ ʧ etc.)
 IPA_RANGES = [(0x0250, 0x02FF)]
@@ -94,20 +94,24 @@ def render_symbol(cp, size, cell_h):
     draw = ImageDraw.Draw(img)
     thickness = max(2, size // 7)
 
-    if cp == 0x2713:  # check mark
-        points = [
-            (width * 0.15, cell_h * 0.55),
-            (width * 0.42, cell_h * 0.80),
-            (width * 0.86, cell_h * 0.18),
-        ]
-        draw.line(points, fill=255, width=thickness, joint="curve")
-    else:  # multiplication sign
-        draw.line([(width * 0.20, cell_h * 0.20),
-                   (width * 0.80, cell_h * 0.80)],
+    if cp in (0x2192, 0x2190):
+        y_mid = cell_h * 0.5
+        left = width * 0.12
+        right = width * 0.88
+        draw.line([(left, y_mid), (right, y_mid)],
                   fill=255, width=thickness)
-        draw.line([(width * 0.80, cell_h * 0.20),
-                   (width * 0.20, cell_h * 0.80)],
-                  fill=255, width=thickness)
+        if cp == 0x2192:  # right arrow
+            head_x = width * 0.60
+            draw.line([(head_x, cell_h * 0.24),
+                       (right, y_mid)], fill=255, width=thickness)
+            draw.line([(head_x, cell_h * 0.76),
+                       (right, y_mid)], fill=255, width=thickness)
+        else:  # left arrow
+            head_x = width * 0.40
+            draw.line([(head_x, cell_h * 0.24),
+                       (left, y_mid)], fill=255, width=thickness)
+            draw.line([(head_x, cell_h * 0.76),
+                       (left, y_mid)], fill=255, width=thickness)
 
     img = threshold_image(img, 128)
     return img, width, cell_h

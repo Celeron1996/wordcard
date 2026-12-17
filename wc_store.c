@@ -15,17 +15,10 @@
 #define WC_STORE_BLOCK_CYCLES   500
 #define WC_STORE_RESERVED_BLOCKS 3U
 
-#define WC_STORE_MAGIC_0        'W'
-#define WC_STORE_MAGIC_1        'C'
-#define WC_STORE_MAGIC_2        'P'
-#define WC_STORE_MAGIC_3        '1'
-#define WC_STORE_VERSION        2U
-#define WC_STORE_VERSION_LEGACY 1U
-#define WC_STORE_HEADER_SIZE    12U
-#define WC_STORE_LEGACY_FAMILIAR_BYTES 128U
-
-#define WC_STORE_FILE           "progress.bin"
-#define WC_STORE_TMP_FILE       "progress.tmp"
+#define WC_STORE_BROWSE_FILE    "browse.bin"
+#define WC_STORE_BROWSE_TMP     "browse.tmp"
+#define WC_STORE_BROWSE_SIZE    8U
+#define WC_STORE_BROWSE_VERSION 1U
 #define WC_STORE_SETTINGS_FILE  "settings.bin"
 #define WC_STORE_SETTINGS_TMP   "settings.tmp"
 #define WC_STORE_SETTINGS_SIZE  7U
@@ -111,19 +104,6 @@ static uint16_t get_u16(const uint8_t * p)
 }
 
 
-static int open_progress_read(lfs_file_t * file)
-{
-    int err = lfs_file_open(&m_lfs, file, WC_STORE_FILE, LFS_O_RDONLY);
-
-    if (err != LFS_ERR_OK)
-    {
-        err = lfs_file_open(&m_lfs, file, WC_STORE_TMP_FILE, LFS_O_RDONLY);
-    }
-
-    return err;
-}
-
-
 bool wc_store_init(void)
 {
     m_ready = false;
@@ -161,6 +141,11 @@ bool wc_store_init(void)
 
     m_block_count = (uint32_t)cfg.block_count;
     m_ready = true;
+
+    /* Remove legacy memorization/familiar progress storage from older firmware. */
+    (void)lfs_remove(&m_lfs, "progress.bin");
+    (void)lfs_remove(&m_lfs, "progress.tmp");
+
     NRF_LOG_INFO("STORE: LittleFS mounted, %u blocks.",
                  (unsigned)cfg.block_count);
     return true;
@@ -173,178 +158,87 @@ bool wc_store_ready(void)
 }
 
 
-bool wc_store_load(uint8_t * familiar_bits,
-                   uint16_t max_words,
-                   uint16_t * count,
-                   uint16_t * index,
-                   uint8_t * mode)
+static bool read_file_exact(const char * name, uint8_t * data, uint16_t length);
+
+
+bool wc_store_load_browse_position(uint16_t * index)
 {
-    if (!m_ready || (familiar_bits == NULL) || (count == NULL) ||
-        (index == NULL) || (mode == NULL) || (max_words == 0U))
+    if (!m_ready || (index == NULL))
     {
         return false;
     }
 
-    lfs_file_t file;
+    uint8_t record[WC_STORE_BROWSE_SIZE];
 
-    if (open_progress_read(&file) != LFS_ERR_OK)
+    if (!read_file_exact(WC_STORE_BROWSE_FILE, record, sizeof(record)) &&
+        !read_file_exact(WC_STORE_BROWSE_TMP, record, sizeof(record)))
     {
         return false;
     }
 
-    uint8_t header[WC_STORE_HEADER_SIZE];
-    lfs_ssize_t got = lfs_file_read(&m_lfs, &file, header, sizeof(header));
-
-    if ((got != (lfs_ssize_t)sizeof(header)) ||
-        (header[0] != WC_STORE_MAGIC_0) ||
-        (header[1] != WC_STORE_MAGIC_1) ||
-        (header[2] != WC_STORE_MAGIC_2) ||
-        (header[3] != WC_STORE_MAGIC_3))
+    if ((record[0] != 'W') || (record[1] != 'C') ||
+        (record[2] != 'B') || (record[3] != 'P') ||
+        (get_u16(&record[4]) != WC_STORE_BROWSE_VERSION))
     {
-        (void)lfs_file_close(&m_lfs, &file);
         return false;
     }
 
-    uint16_t version = get_u16(&header[4]);
-    uint16_t stored_count = get_u16(&header[6]);
-    uint16_t stored_index = get_u16(&header[8]);
-    uint8_t stored_mode = header[10];
-
-    if ((stored_count == 0U) || (stored_count > max_words) ||
-        (stored_count > WC_STORE_MAX_WORDS) ||
-        (stored_index >= stored_count) || (stored_mode > 1U))
-    {
-        (void)lfs_file_close(&m_lfs, &file);
-        return false;
-    }
-
-    memset(familiar_bits, 0, (uint32_t)((max_words + 7U) / 8U));
-
-    if (version == WC_STORE_VERSION)
-    {
-        uint32_t familiar_bytes = ((uint32_t)stored_count + 7U) / 8U;
-        got = lfs_file_read(&m_lfs, &file, familiar_bits, familiar_bytes);
-        (void)lfs_file_close(&m_lfs, &file);
-
-        if (got != (lfs_ssize_t)familiar_bytes)
-        {
-            return false;
-        }
-    }
-    else if (version == WC_STORE_VERSION_LEGACY)
-    {
-        if (stored_count > WC_STORE_LEGACY_FAMILIAR_BYTES)
-        {
-            (void)lfs_file_close(&m_lfs, &file);
-            return false;
-        }
-
-        uint8_t legacy[WC_STORE_LEGACY_FAMILIAR_BYTES];
-        got = lfs_file_read(&m_lfs, &file, legacy, sizeof(legacy));
-        (void)lfs_file_close(&m_lfs, &file);
-
-        if (got != (lfs_ssize_t)sizeof(legacy))
-        {
-            return false;
-        }
-
-        for (uint16_t i = 0U; i < stored_count; i++)
-        {
-            if (legacy[i] != 0U)
-            {
-                familiar_bits[i >> 3] |= (uint8_t)(1U << (i & 7U));
-            }
-        }
-    }
-    else
-    {
-        (void)lfs_file_close(&m_lfs, &file);
-        return false;
-    }
-
-    *count = stored_count;
-    *index = stored_index;
-    *mode = stored_mode;
+    *index = get_u16(&record[6]);
     return true;
 }
 
 
-bool wc_store_save(const uint8_t * familiar_bits,
-                   uint16_t count,
-                   uint16_t index,
-                   uint8_t mode)
+bool wc_store_save_browse_position(uint16_t index)
 {
-    if (!m_ready || (familiar_bits == NULL) ||
-        (count == 0U) || (count > WC_STORE_MAX_WORDS) ||
-        (index >= count) || (mode > 1U))
+    if (!m_ready)
     {
         return false;
     }
 
     uint32_t started = app_timer_cnt_get();
-    uint8_t header[WC_STORE_HEADER_SIZE];
-    memset(header, 0, sizeof(header));
-    header[0] = WC_STORE_MAGIC_0;
-    header[1] = WC_STORE_MAGIC_1;
-    header[2] = WC_STORE_MAGIC_2;
-    header[3] = WC_STORE_MAGIC_3;
-    put_u16(&header[4], WC_STORE_VERSION);
-    put_u16(&header[6], count);
-    put_u16(&header[8], index);
-    header[10] = mode;
-    header[11] = 0;
+    uint8_t record[WC_STORE_BROWSE_SIZE];
+    record[0] = 'W';
+    record[1] = 'C';
+    record[2] = 'B';
+    record[3] = 'P';
+    put_u16(&record[4], WC_STORE_BROWSE_VERSION);
+    put_u16(&record[6], index);
 
     lfs_file_t file;
-    int err = lfs_file_open(&m_lfs, &file, WC_STORE_TMP_FILE,
+    int err = lfs_file_open(&m_lfs, &file, WC_STORE_BROWSE_TMP,
                             LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC);
 
     if (err != LFS_ERR_OK)
     {
-        NRF_LOG_ERROR("STORE: open save failed %d.", err);
+        NRF_LOG_ERROR("STORE: open browse save failed %d.", err);
         return false;
     }
 
-    uint32_t familiar_bytes = ((uint32_t)count + 7U) / 8U;
-    lfs_ssize_t written = lfs_file_write(&m_lfs, &file, header,
-                                         (lfs_size_t)sizeof(header));
-
-    if (written == (lfs_ssize_t)sizeof(header))
-    {
-        written = lfs_file_write(&m_lfs, &file, familiar_bits,
-                                 (lfs_size_t)familiar_bytes);
-    }
-    else
-    {
-        written = -1;
-    }
-
+    lfs_ssize_t written = lfs_file_write(&m_lfs, &file, record, sizeof(record));
     err = lfs_file_close(&m_lfs, &file);
 
-    if ((err != LFS_ERR_OK) ||
-        (written != (lfs_ssize_t)familiar_bytes))
+    if ((err != LFS_ERR_OK) || (written != (lfs_ssize_t)sizeof(record)))
     {
-        NRF_LOG_ERROR("STORE: write failed %d (%d).", err, (int)written);
+        NRF_LOG_ERROR("STORE: browse write failed %d (%d).", err, (int)written);
         return false;
     }
 
-    err = lfs_rename(&m_lfs, WC_STORE_TMP_FILE, WC_STORE_FILE);
+    err = lfs_rename(&m_lfs, WC_STORE_BROWSE_TMP, WC_STORE_BROWSE_FILE);
     if (err != LFS_ERR_OK)
     {
-        /* Some littlefs versions do not replace an existing destination. */
-        (void)lfs_remove(&m_lfs, WC_STORE_FILE);
-        err = lfs_rename(&m_lfs, WC_STORE_TMP_FILE, WC_STORE_FILE);
+        (void)lfs_remove(&m_lfs, WC_STORE_BROWSE_FILE);
+        err = lfs_rename(&m_lfs, WC_STORE_BROWSE_TMP, WC_STORE_BROWSE_FILE);
     }
 
     if (err != LFS_ERR_OK)
     {
-        NRF_LOG_ERROR("STORE: rename failed %d.", err);
+        NRF_LOG_ERROR("STORE: browse rename failed %d.", err);
         return false;
     }
 
-    NRF_LOG_INFO("STORE: saved progress (%u/%u, mode %u).",
-                 (unsigned)(index + 1U), (unsigned)count, (unsigned)mode);
+    NRF_LOG_INFO("STORE: saved browse position index=%u.", (unsigned)index);
     uint32_t elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), started);
-    NRF_LOG_INFO("STORE: progress save %u ms.",
+    NRF_LOG_INFO("STORE: browse save %u ms.",
                  (unsigned)(((uint64_t)elapsed * 1000U) / APP_TIMER_TICKS(1000)));
     return true;
 }

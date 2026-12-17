@@ -188,18 +188,22 @@ static void draw_header(const wc_app_t * app)
 {
     char progress[16];
     uint16_t count = app->book->count;
-    uint16_t shown = app->complete ? count : (uint16_t)(app->index + 1U);
+    uint16_t shown = (app->fast_mode && (count > 0U))
+                         ? (uint16_t)(app->fast_index + 1U)
+                         : ((count > 0U) ? (uint16_t)(app->index + 1U) : 0U);
 
     fill_rect(0, 0, UI_WIDTH, UI_HEADER_H, EPD_MONO_BLACK);
 
-    text_at(WC_FONT_CN16, WC_FONT_CN16, 5, 2,
-            (app->mode == WC_MODE_STUDY) ? "背单词" : "刷词",
-            EPD_MONO_WHITE);
+    text_at(WC_FONT_LAT16, WC_FONT_LAT16, 5, 1, "WordCard", EPD_MONO_WHITE);
 
-    snprintf(progress, sizeof(progress), "%u/%u", (unsigned)shown, (unsigned)count);
-    int16_t w = text_width(WC_FONT_LAT12, WC_FONT_LAT12, progress);
-    text_at(WC_FONT_LAT12, WC_FONT_LAT12, (int16_t)(UI_WIDTH - 5 - w), 4,
-            progress, EPD_MONO_WHITE);
+    if (!app->fast_mode)
+    {
+        snprintf(progress, sizeof(progress), "%u/%u",
+                 (unsigned)shown, (unsigned)count);
+        int16_t w = text_width(WC_FONT_LAT12, WC_FONT_LAT12, progress);
+        text_at(WC_FONT_LAT12, WC_FONT_LAT12, (int16_t)(UI_WIDTH - 5 - w), 4,
+                progress, EPD_MONO_WHITE);
+    }
 }
 
 
@@ -239,7 +243,7 @@ static void draw_meaning(const wc_app_t * app)
 
     hline(32, 119, 76);
 
-    if (app->revealed || (app->mode == WC_MODE_BROWSE))
+    if (app->meaning_shown)
     {
         (void)draw_wrapped(WC_FONT_CN16, WC_FONT_LAT16,
                            82, UI_BODY_WIDTH, 18, 2,
@@ -250,33 +254,38 @@ static void draw_meaning(const wc_app_t * app)
 
 static void draw_reveal_mark(const wc_app_t * app)
 {
-    if (!app->revealed || (app->mode != WC_MODE_STUDY))
+    if (!app->meaning_shown)
     {
         return;
     }
 
-    if (app->result == WC_RESULT_KNOWN)
+    if (app->reveal_mark == WC_REVEAL_RIGHT)
     {
-        text_center(WC_FONT_LAT24, WC_FONT_LAT24, 120, "✓", EPD_MONO_BLACK);
+        text_center(WC_FONT_LAT24, WC_FONT_LAT24, 120, "→", EPD_MONO_BLACK);
     }
-    else if (app->result == WC_RESULT_UNKNOWN)
+    else if (app->reveal_mark == WC_REVEAL_LEFT)
     {
-        text_center(WC_FONT_LAT24, WC_FONT_LAT24, 120, "×", EPD_MONO_BLACK);
+        text_center(WC_FONT_LAT24, WC_FONT_LAT24, 120, "←", EPD_MONO_BLACK);
     }
 }
 
 
-static void draw_completion(const wc_app_t * app)
+static void draw_no_book(void)
 {
-    char stats[16];
+    text_center(WC_FONT_CN16, WC_FONT_CN16, 54, "暂无词书", EPD_MONO_BLACK);
+    text_center(WC_FONT_CN12, WC_FONT_LAT12, 86, "请在APP下载词书", EPD_MONO_BLACK);
+}
 
-    text_center(WC_FONT_CN16, WC_FONT_CN16, 46, "全部词书", EPD_MONO_BLACK);
-    text_center(WC_FONT_CN16, WC_FONT_CN16, 68, "全部熟悉", EPD_MONO_BLACK);
-    hline(48, 103, 88);
 
-    snprintf(stats, sizeof(stats), "%u / %u",
-             (unsigned)app->book->count, (unsigned)app->book->count);
-    text_center(WC_FONT_LAT24, WC_FONT_LAT24, 90, stats, EPD_MONO_BLACK);
+static void draw_fast_progress(const wc_app_t * app)
+{
+    char progress[20];
+    uint16_t count = app->book->count;
+    uint16_t shown = (count > 0U) ? (uint16_t)(app->fast_index + 1U) : 0U;
+
+    snprintf(progress, sizeof(progress), "%u/%u",
+             (unsigned)shown, (unsigned)count);
+    text_center(WC_FONT_LAT24, WC_FONT_LAT24, 64, progress, EPD_MONO_BLACK);
 }
 
 
@@ -335,9 +344,13 @@ void wc_ui_render(const wc_app_t * app)
     {
         draw_header(app);
 
-        if (app->complete)
+        if (app->book->count == 0U)
         {
-            draw_completion(app);
+            draw_no_book();
+        }
+        else if (app->fast_mode)
+        {
+            draw_fast_progress(app);
         }
         else
         {
@@ -368,19 +381,28 @@ void wc_ui_render(const wc_app_t * app)
         NRF_LOG_INFO("UI: SCREENSAVER (%s image)",
                      custom_image ? "custom" : "default");
     }
+    else if (app->book->count == 0U)
+    {
+        NRF_LOG_INFO("UI: NO BOOKS");
+    }
+    else if (app->fast_mode)
+    {
+        NRF_LOG_INFO("UI: FAST %u/%u dir=%d",
+                     (unsigned)(app->fast_index + 1U),
+                     (unsigned)app->book->count,
+                     (int)app->fast_dir);
+    }
     else
     {
-        NRF_LOG_INFO("UI: %s word %u/%u reveal=%u result=%d",
-                     (app->mode == WC_MODE_STUDY) ? "STUDY" : "BROWSE",
+        NRF_LOG_INFO("UI: word %u/%u meaning=%u mark=%d",
                      (unsigned)(app->index + 1U),
                      (unsigned)app->book->count,
-                     (unsigned)app->revealed,
-                     (int)app->result);
+                     (unsigned)app->meaning_shown,
+                     (int)app->reveal_mark);
     }
     uint32_t render_elapsed = app_timer_cnt_diff_compute(app_timer_cnt_get(), render_ticks);
 
-    NRF_LOG_INFO("UI: complete=%u, draw=%u ms %s=%u ms total=%u ms",
-                 (unsigned)app->complete,
+    NRF_LOG_INFO("UI: draw=%u ms %s=%u ms total=%u ms",
                  (unsigned)draw_ms,
                  full_refresh ? "full" : "partial",
                  (unsigned)elapsed,

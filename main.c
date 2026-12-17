@@ -228,7 +228,7 @@ int main(void)
     advertising_init();
     advertising_start();
 
-    NRF_LOG_INFO("WordCard UI ready. SW1=check SW2=cross; both 3s=screensaver.");
+    NRF_LOG_INFO("WordCard UI ready. SW1=right SW2=left; hold 3s=fast browse, both 3s=screensaver.");
 
     for (;;)
     {
@@ -255,11 +255,21 @@ int main(void)
             wc_app_handle_button(event.id, event.gesture);
         }
 
-        if (!wc_book_upload_active() && !wc_ota_active() && wc_app_take_dirty())
+        if (!wc_book_upload_active() && !wc_ota_active())
         {
-            wc_ui_render(wc_app_state());
-            wc_ble_notify_progress();
-            busy = true;
+            wc_app_tick_fast();
+
+            if (wc_app_take_status_dirty())
+            {
+                wc_ble_notify_progress();
+                busy = true;
+            }
+
+            if (wc_app_take_dirty())
+            {
+                wc_ui_render(wc_app_state());
+                busy = true;
+            }
         }
 
         if (!busy && (NRF_LOG_PROCESS() == false))
