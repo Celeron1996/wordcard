@@ -278,18 +278,6 @@ static void draw_meaning(const wc_app_t * app)
 }
 
 
-static void draw_nav_arrows(void)
-{
-    const int16_t arrow_w = text_width(WC_FONT_LAT24, WC_FONT_LAT24, "→");
-
-    text_at(WC_FONT_LAT24, WC_FONT_LAT24, UI_MARGIN, 120,
-            "←", EPD_MONO_BLACK);
-    text_at(WC_FONT_LAT24, WC_FONT_LAT24,
-            (int16_t)(UI_WIDTH - UI_MARGIN - arrow_w), 120,
-            "→", EPD_MONO_BLACK);
-}
-
-
 static void draw_no_book(void)
 {
     text_center(WC_FONT_CN16, WC_FONT_CN16, 54, "暂无词书", EPD_MONO_BLACK);
@@ -371,13 +359,11 @@ void wc_ui_render(const wc_app_t * app)
         else if (app->fast_mode)
         {
             draw_fast_progress(app);
-            draw_nav_arrows();
         }
         else
         {
             draw_word(app);
             draw_meaning(app);
-            draw_nav_arrows();
         }
     }
 
